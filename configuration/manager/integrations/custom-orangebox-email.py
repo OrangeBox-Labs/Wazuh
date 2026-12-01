@@ -112,20 +112,22 @@ def _is_expected_google_hosts_rewrite(alert_json):
     )
 
 
-def _is_expected_systemd_service_unit_deletion(alert_json):
-    """Identifica eliminaciones FIM de unidades systemd .service.
+def _is_expected_lvestats_enablement_link_deletion(alert_json):
+    """Identifica exclusivamente la baja FIM del enlace de habilitacion lvestats.
 
-    La excepcion es generica para nombres de servicio y subdirectorios (por
-    ejemplo, enlaces *.wants), tanto en system como en user. Acepta el sufijo
-    hexadecimal de ocho caracteres que Wazuh puede agregar a syscheck.path.
+    En CloudLinux, lvestats.service es el servicio de estadisticas LVE y
+    multi-user.target.wants/lvestats.service es su enlace de habilitacion
+    dentro del target multi-user. Las operaciones de mantenimiento/paquetes
+    pueden retirar y recrear este enlace.
 
-    Solo exige la regla OrangeBox 10044, evento deleted y una ruta .service
-    dentro de /etc/systemd/{system,user}. No depende del modo FIM ni de la
-    atribucion del proceso, que no siempre estan disponibles en realtime.
+    La excepcion es deliberadamente estrecha: exige la regla OrangeBox 10044,
+    la ruta exacta, evento deleted y modo scheduled. No excluye el archivo
+    unitario lvestats.service, otros enlaces systemd, modificaciones,
+    eliminaciones detectadas en realtime/whodata ni otras reglas.
 
-    Es una supresion exclusivamente de correo: la alerta original permanece
-    en alerts.json e Indexer. No cubre modificaciones, drop-ins override.conf,
-    temporales .dpkg-* ni otros tipos de unidad (.socket, .timer, etc.).
+    El evento original permanece en Wazuh (alerts.json e indexer); solo se
+    suprime el correo. Si falta cualquier dato de identificacion, opera
+    fail-open y el correo se envia normalmente.
     """
     if not isinstance(alert_json, dict):
         return False
@@ -135,18 +137,13 @@ def _is_expected_systemd_service_unit_deletion(alert_json):
     if not isinstance(rule, dict) or not isinstance(syscheck, dict):
         return False
 
-    path = syscheck.get("path")
-    if not isinstance(path, str):
-        return False
-
     return (
         str(rule.get("id", "")) == "10044"
+        and syscheck.get("path") == (
+            "/etc/systemd/system/multi-user.target.wants/lvestats.service"
+        )
         and str(syscheck.get("event", "")).lower() == "deleted"
-        and re.fullmatch(
-            r"/etc/systemd/(?:system|user)/(?:[^/;]+/)*[^/;]+"
-            r"\.service(?:;[0-9A-Fa-f]{8})?",
-            path,
-        ) is not None
+        and str(syscheck.get("mode", "")).lower() == "scheduled"
     )
 
 
@@ -1407,17 +1404,17 @@ if _is_expected_google_hosts_rewrite(alert_json):
         pass
     sys.exit(0)
 
-# EXCEPCION FIM: eliminacion de unidades systemd .service.
-# Generica para todos los nombres/rutas .service bajo /etc/systemd/{system,user},
-# sin restringir modo FIM ni proceso. Solo suprime el correo; Wazuh conserva la alerta.
-if _is_expected_systemd_service_unit_deletion(alert_json):
+# EXCEPCION FIM: enlace de habilitacion de lvestats en CloudLinux.
+# Solo coincide con 10044 + ruta exacta + deleted + scheduled.
+# Se conserva el evento en Wazuh; esta excepcion afecta unicamente al correo.
+if _is_expected_lvestats_enablement_link_deletion(alert_json):
     _agent = alert_json.get("agent", {})
     _syscheck = alert_json.get("syscheck", {})
     try:
         with open("/var/ossec/logs/integrations.log", "a", encoding="utf-8") as logf:
             logf.write(
-                "INFO custom-orangebox-email: systemd service-unit deletion; "
-                "mail suppressed, Wazuh alert retained "
+                "INFO custom-orangebox-email: CloudLinux lvestats enablement "
+                "symlink deletion; mail suppressed, Wazuh alert retained "
                 f"agent={_agent.get('name', 'unknown')} "
                 f"path={_syscheck.get('path', 'unknown')} "
                 f"mode={_syscheck.get('mode', 'unknown')}\n"
