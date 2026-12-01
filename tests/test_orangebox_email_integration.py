@@ -8,14 +8,14 @@ ROOT = Path(__file__).resolve().parents[1]
 INTEGRATION = ROOT / "configuration" / "manager" / "integrations" / "custom-orangebox-email.py"
 
 
-def load_integrated_filter():
-    """Load the real filter function without executing the mailer entry point."""
+def load_integrated_filter(function_name):
+    """Load one real filter function without executing the mailer entry point."""
     source = INTEGRATION.read_text(encoding="utf-8")
     tree = ast.parse(source, filename=str(INTEGRATION))
     function = next(
         node for node in tree.body
         if isinstance(node, ast.FunctionDef)
-        and node.name == "_is_expected_google_hosts_rewrite"
+        and node.name == function_name
     )
     module = ast.Module(body=[function], type_ignores=[])
     namespace = {"re": re}
@@ -23,7 +23,12 @@ def load_integrated_filter():
     return namespace[function.name]
 
 
-is_expected_google_hosts_rewrite = load_integrated_filter()
+is_expected_google_hosts_rewrite = load_integrated_filter(
+    "_is_expected_google_hosts_rewrite"
+)
+is_expected_systemd_service_unit_deletion = load_integrated_filter(
+    "_is_expected_systemd_service_unit_deletion"
+)
 
 MDS_DIFF = (
     "3d2\n"
@@ -155,6 +160,83 @@ class GoogleHostsEmailIntegrationTests(unittest.TestCase):
     def test_no_standalone_fim_email_helper_file_exists(self):
         standalone = INTEGRATION.parent / "orangebox_fim_email_filter.py"
         self.assertFalse(standalone.exists())
+
+
+
+class SystemdServiceDeletionEmailIntegrationTests(unittest.TestCase):
+    def make_alert(
+        self,
+        path="/etc/systemd/system/dovecot.service;6b0e3823",
+        event="deleted",
+        rule_id="10044",
+        mode="realtime",
+    ):
+        return {
+            "rule": {"id": rule_id},
+            "syscheck": {"path": path, "event": event, "mode": mode},
+        }
+
+    def test_suppresses_any_service_unit_name_and_wazuh_path_suffix(self):
+        paths = (
+            "/etc/systemd/system/dovecot.service",
+            "/etc/systemd/system/dovecot.service;6b0e3823",
+            "/etc/systemd/system/postfix.service;ABCDEF12",
+            "/etc/systemd/system/multi-user.target.wants/lvestats.service;6b0e3823",
+            "/etc/systemd/user/example-user.service",
+        )
+        for path in paths:
+            with self.subTest(path=path):
+                self.assertTrue(
+                    is_expected_systemd_service_unit_deletion(
+                        self.make_alert(path=path)
+                    )
+                )
+
+    def test_does_not_depend_on_fim_mode(self):
+        for mode in ("realtime", "scheduled", "whodata", ""):
+            with self.subTest(mode=mode):
+                self.assertTrue(
+                    is_expected_systemd_service_unit_deletion(
+                        self.make_alert(mode=mode)
+                    )
+                )
+
+    def test_non_deletions_and_unrelated_paths_are_not_suppressed(self):
+        cases = (
+            {"event": "modified"},
+            {"event": "added"},
+            {"rule_id": "10043"},
+            {"path": "/usr/lib/systemd/system/dovecot.service"},
+            {"path": "/etc/systemd/system/dovecot.service.d/override.conf"},
+            {"path": "/etc/systemd/system/dovecot.service.dpkg-new"},
+            {"path": "/etc/systemd/system/dovecot.socket"},
+            {"path": "/etc/systemd/system/dovecot.service;1234"},
+            {"path": "/etc/systemd/system/dovecot.service;ZZZZZZZZ"},
+            {"path": "/etc/systemd/system"},
+            {"path": None},
+        )
+        for overrides in cases:
+            with self.subTest(overrides=overrides):
+                values = {
+                    "path": "/etc/systemd/system/dovecot.service;6b0e3823",
+                    "event": "deleted",
+                    "rule_id": "10044",
+                }
+                values.update(overrides)
+                self.assertFalse(
+                    is_expected_systemd_service_unit_deletion(
+                        self.make_alert(**values)
+                    )
+                )
+
+    def test_non_object_or_incomplete_alert_is_fail_open(self):
+        self.assertFalse(is_expected_systemd_service_unit_deletion(None))
+        self.assertFalse(is_expected_systemd_service_unit_deletion({}))
+        self.assertFalse(
+            is_expected_systemd_service_unit_deletion(
+                {"rule": {"id": "10044"}, "syscheck": None}
+            )
+        )
 
 
 if __name__ == "__main__":
