@@ -26,6 +26,14 @@ Esta barrera solo suprime el mensaje de correo de la integración. No elimina ni
 Cada supresión válida queda registrada en `/var/ossec/logs/integrations.log`. La lógica y sus pruebas se mantienen dentro del script existente y del conjunto de pruebas del repositorio; no se agrega otro archivo de producción.
 
 
+## Supresión de eliminaciones de unidades systemd
+
+La integración suprime el correo de las alertas FIM `10044` cuando se elimina una unidad `.service` bajo `/etc/systemd/system/` o `/etc/systemd/user/`. La excepción es genérica: funciona con cualquier nombre de servicio, también en subdirectorios de habilitación como `multi-user.target.wants/`, y acepta la variante `;XXXXXXXX` (ocho caracteres hexadecimales) que Wazuh puede agregar a `syscheck.path`.
+
+No restringe el modo FIM (`realtime`, `scheduled` o `whodata`) ni exige atribución del proceso, porque esos datos pueden no estar disponibles. La condición funcional es regla `10044` + evento `deleted` + ruta de unidad `.service` en esos árboles.
+
+Esta excepción es deliberadamente amplia para las bajas de servicios: también suprime el correo si la eliminación no provino de un gestor de paquetes. No suprime modificaciones, archivos `override.conf`, temporales `.dpkg-*` ni unidades `.socket` / `.timer` / otros tipos. La alerta original sigue disponible en `alerts.json` y Wazuh Indexer; solo se omite el email. Cada coincidencia queda registrada en `/var/ossec/logs/integrations.log`.
+
 ## Envío inmediato
 
 La integración utiliza una marca funcional de regla:
