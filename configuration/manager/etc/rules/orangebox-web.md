@@ -119,19 +119,50 @@ La regla 10039 es hija de la regla nativa 31115 (URL excesivamente larga) y exig
 La coincidencia indica un intento sospechoso, no demuestra por sí sola que la aplicación haya accedido al servicio de metadatos ni que se hayan obtenido credenciales. Validar el cuerpo HTTP y los registros de la aplicación si el evento ocurrió en producción.
 
 
-## 10055 — URL larga con wrapper `unix:` y callback OAST
 
-La alerta observada en el access log de `example.invalid` coincidió con la regla nativa `31115` por superar el límite de longitud. El payload no es una URL larga normal: contiene el esquema `unix:`, una secuencia extensa de datos y un callback HTTP hacia un subdominio `oast.online`.
+
+## WordPress: abuso de REST Batch y sondeo de webshells
+
+Estas reglas cubren dos patrones observados en el incidente de `www.example.invalid`. Se basan en la combinación de endpoint, método, código HTTP y repetición desde una misma IP; no contienen los IOC de IP del incidente.
+
+### 10056 → 10057 — Abuso del endpoint REST Batch
+
+- **Base silenciosa:** `10056` exige HTTP `400`, método `POST` y uno de los endpoints `/wp-json/batch/v1` o `/?rest_route=/batch/v1`.
+- **Correlación:** `10057` requiere tres eventos de la regla base desde la misma IP en 180 segundos.
+- **Respuesta:** nivel 14 y grupo `orangebox_web_auto_block`; reutiliza el `firewall-drop` local de 24 horas configurado en `ossec.conf`.
+- **Mitigación de falsos positivos:** se excluyen las IP de reverse proxy que están en `orangebox-web-discovery-proxies`. No se bloquea por solicitudes aisladas, por `/wp-admin/admin-ajax.php`, ni por cualquier POST a WordPress.
+
+El incidente incluyó varios POST fallidos al endpoint Batch desde una misma fuente. En los logs PHP-FPM también aparecieron errores SQL en consultas `wp_posts` con payloads `UNION SELECT` dentro de `serve_batch_request_v1`. Como esos errores PHP-FPM no incluyen una IP cliente fiable, la respuesta activa se dispara desde el access log Apache, que sí entrega `srcip`, usando la ruta/método/código y repetición. Es un indicador de intento de explotación, no prueba por sí solo de RCE.
+
+### 10058 → 10059 — Enumeración de PHP bajo uploads
+
+- **Base silenciosa:** `10058` exige HTTP `404`, método `GET` y una ruta `.php` bajo `/wp-content/uploads/`.
+- **Correlación:** `10059` requiere tres URLs distintas desde la misma IP en 60 segundos.
+- **Respuesta:** nivel 14 y grupo `orangebox_web_auto_block`; `firewall-drop` local por 24 horas.
+- **Notificación:** el ID `10059` está en `NO_EMAIL_RULES`; no genera correo individual. La alerta se conserva en Wazuh y Active Response continúa funcionando.
+- **Mitigación de falsos positivos:** se excluyen reverse proxies confiables. No se bloquea por un 404 genérico, por rutas PHP fuera de uploads ni por una única solicitud.
+
+Esta detección captura la conducta observada de intentar localizar/verificar archivos PHP aleatorios en directorios de uploads (por ejemplo, rutas de plugins y temporales). No depende de los nombres aleatorios concretos vistos en los logs.
+
+### Fuente de logs requerida
+
+El grupo compartido `default` recopila `/var/log/httpd/*access_log` con `log_format=apache`, incluyendo archivos por virtual host como `/var/log/httpd/www.example.invalid-access_log`. No se requiere asignar un grupo `webserver` para habilitar estas detecciones. El perfil `cpanel` conserva sus fuentes específicas bajo `/etc/apache2/logs/access_log` y `/var/log/apache2/domlogs/`.
+
+La respuesta activa depende de que Apache entregue la IP real del cliente en `srcip`. Si existe un reverse proxy delante del servidor, sus IP deben mantenerse en la CDB `orangebox-web-discovery-proxies`; de lo contrario, la regla excluirá ese origen o podría terminar bloqueando el proxy en vez del atacante.
+
+## 10055 — URL larga con wrapper `unix:` y callback HTTP/OAST
+
+La alerta observada en `site.example.invalid` coincide con la regla nativa `31115` por superar el límite de longitud. El payload no es una URL larga normal: contiene el esquema `unix:`, cientos de caracteres de relleno y un callback HTTP. Se incorpora el patrón de relleno repetido con `A` seguido de callback HTTP, como en `/?unix:AAAA...|http://www.example.com/`, además del patrón previo de payload largo con callback hacia `oast.online`.
 
 La regla hija `10055` exige simultáneamente:
 
 - regla padre nativa `31115`;
 - parámetro `unix:` con al menos 256 caracteres de payload;
-- callback HTTP/HTTPS hacia `oast.online`;
+- para el relleno repetido con `A`, un callback HTTP/HTTPS con host válido; para el payload general, callback HTTP/HTTPS hacia `oast.online`;
 - IP de origen fuera de la CDB de reverse proxies autorizados.
 
-Tiene nivel 14 y pertenece al grupo `orangebox_web_auto_block`. Por lo tanto, reutiliza la respuesta activa ya definida en `ossec.conf`: `firewall-drop` local por 24 horas. También pertenece a `orangebox_immediate` para notificación inmediata.
+Tiene nivel 14 y pertenece al grupo `orangebox_web_auto_block`. Por lo tanto, reutiliza la respuesta activa ya definida en `ossec.conf`: `firewall-drop` local por 24 horas. También pertenece a `orangebox_immediate`, pero el integrador omite el correo individual para el ID `10055`. La regla nativa genérica `31115` conserva su comportamiento de notificación; la supresión no se aplica a ella. El patrón acepta el separador literal `|` del callback y la representación con escapes de colon/punto.
 
-No se configura Active Response directamente sobre `31115`: esa regla nativa detecta cualquier URL excesivamente larga y hacerlo bloquearía solicitudes sin la señal de explotación observada. `10055` contiene el patrón de alta confianza y permite mantener esa distinción.
+No se configura Active Response directamente sobre `31115`: esa regla nativa detecta cualquier URL excesivamente larga y hacerlo bloquearía solicitudes sin la señal de explotación observada. `10055` contiene el patrón específico `unix:` + payload largo + callback y permite mantener esa distinción.
 
 La coincidencia identifica un intento de explotación/sondeo fuera de banda; no demuestra por sí sola que el servidor haya ejecutado el payload ni que el callback haya tenido éxito.
