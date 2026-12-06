@@ -1,0 +1,14 @@
+<!--
+    OrangeBox Wazuh - Extractor hermano para usuario SMTP SASL.
+
+    El decoder nativo postfix-sasl ya identifica el evento y extrae srcip.
+    Esta definicion comparte nombre y parent para que Wazuh ejecute ambos
+    regex hermanos de forma independiente sobre el evento completo.
+    No declara prematch ni offset: evita duplicar la condicion nativa y
+    mantiene la extraccion del sasl_username independiente del regex srcip.
+-->
+<decoder name="postfix-sasl">
+    <parent>postfix</parent>
+    <regex type="pcre2">sasl_username=([^\s,]+)</regex>
+    <order>user</order>
+</decoder>
