@@ -8,6 +8,12 @@ La idea es simple: **FIM en tiempo real para lo que importa y sin ponerse a vigi
 
 El archivo está organizado por categorías para que sea fácil saber qué se protege y por qué.
 
+## Logs web Apache compartidos
+
+El grupo `default` recopila también los access logs Apache que existan bajo `/var/log/httpd/*access_log`, utilizando `log_format=apache`. Esta fuente es transversal y permite que las reglas web/WordPress funcionen sin depender de un grupo adicional `webserver`.
+
+El wildcard cubre archivos por virtual host como `/var/log/httpd/www.example.invalid-access_log`. En agentes que no tengan esa ruta no habrá archivos coincidentes. Los servidores cPanel mantienen sus fuentes propias bajo `/etc/apache2/logs/access_log` y `/var/log/apache2/domlogs/` en `cpanel/agent.conf`; no se reemplazan ni se duplican con esta entrada.
+
 ## Decisiones importantes
 
 ### Archivos nuevos en tiempo real
