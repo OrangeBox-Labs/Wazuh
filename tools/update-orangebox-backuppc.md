@@ -14,9 +14,9 @@ Contiene las IP autorizadas manualmente. **El updater nunca modifica esta lista.
 
 `/var/ossec/etc/lists/orangebox-backuppc-dynamic`
 
-Contiene la IP obtenida desde DNS para el hostname definido en `BACKUPPC_HOSTNAME` (ejemplo: `backuppc.example.invalid`).
+Contiene la IP actual obtenida desde DNS para `backuppc.example.invalid`.
 
-Cuando DNS cambia, el script reemplaza completamente esta lista por la nueva IP. Configure `BACKUPPC_HOSTNAME` en el entorno del cron o ajuste el valor predeterminado del script. No conserva IPs dinamicas historicas.
+Cuando DNS cambia, el script reemplaza completamente esta lista por la nueva IP. No conserva IPs dinamicas historicas.
 
 ## Comportamiento
 
