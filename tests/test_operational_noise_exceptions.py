@@ -213,7 +213,7 @@ class ZimbraSelfSshExceptionTests(unittest.TestCase):
         cls.root = load_rules(AUTH_FILE)
         cls.rules = {rule.get("id"): rule for rule in cls.root.iter("rule")}
 
-    def test_exception_is_specific_to_mail_jhg_self_connection(self):
+    def test_exception_is_specific_to_sanitized_mail_host(self):
         rule = self.rules["20011"]
         self.assertEqual(rule.get("level"), "3")
         self.assertEqual(rule.findtext("if_sid"), "10001")
