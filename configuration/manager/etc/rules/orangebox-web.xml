@@ -221,22 +221,93 @@
 
     <!--
         10055: hija de la regla nativa 31115 (URL > 7900 bytes).
-        No bloquea cualquier URL larga: exige el wrapper unix:, un payload
-        largo y una URL de callback OAST oast.online. Se excluyen proxies
-        web validados. El grupo orangebox_web_auto_block selecciona la
-        politica firewall-drop existente de 24 horas.
+        No bloquea cualquier URL larga: exige el wrapper unix:, al menos
+        256 caracteres de payload y un callback HTTP. Acepta el relleno
+        repetido con A observado en sondas y los payloads largos con callback
+        OAST oast.online. Se excluyen proxies web validados. El grupo
+        orangebox_web_auto_block selecciona firewall-drop por 24 horas.
     -->
     <rule id="10055" level="14">
         <if_sid>31115</if_sid>
-        <url type="pcre2">(?i)(?:^|[?&amp;])unix:[A-Za-z0-9+/=_-]{256,}\|https?://[A-Za-z0-9.-]*oast\.online(?:/|$)</url>
+        <url type="pcre2">(?i)(?:^|[?&amp;])unix:(?:A{256,}\|https?\\?://[A-Za-z0-9-]+(?:\\?\.[A-Za-z0-9-]+)*(?:/|$)|[A-Za-z0-9+/=_-]{256,}\|https?://[A-Za-z0-9.-]*oast\.online(?:/|$))</url>
         <list field="srcip" lookup="not_address_match_key">etc/lists/orangebox-web-discovery-proxies</list>
-        <description>ALERTA CRITICA: URL excesivamente larga con payload unix y callback OAST; posible intento de explotacion/SSRF desde $(srcip).</description>
+        <description>ALERTA CRITICA: URL excesivamente larga con payload unix y callback HTTP/OAST; posible intento de explotacion/SSRF desde $(srcip).</description>
         <mitre>
             <id>T1190</id>
             <id>T1595.002</id>
         </mitre>
         <group>orangebox,web,ssrf,exploitation,attack,orangebox_web_auto_block,orangebox_immediate,</group>
     </rule>
+</group>
+
+
+<!-- ================================================================
+     DETECCION WORDPRESS - ABUSO DE REST BATCH / SQLi Y ENUMERACION PHP
+     ================================================================
+
+     10056 = POST HTTP 400 repetido contra el endpoint REST Batch.
+     10057 = 3 intentos desde la misma IP en 180 s; firewall-drop 24 h.
+
+     10058 = GET HTTP 404 a un PHP inexistente bajo wp-content/uploads.
+     10059 = 3 rutas PHP distintas desde la misma IP en 60 s;
+             firewall-drop 24 h.
+
+     Las reglas de correlacion excluyen los reverse proxies confiables.
+     No se bloquea por admin-ajax.php, por un 404 generico ni por YARA 10502
+     aislada (esta ultima no transporta srcip).
+================================================================ -->
+
+<group name="orangebox,web,wordpress,attack,">
+
+    <!-- Señal auxiliar: POST 400 al endpoint de operaciones REST Batch. -->
+    <rule id="10056" level="1">
+        <if_sid>31101</if_sid>
+        <id>^400$</id>
+        <url type="pcre2">(?i)^/(?:wp-json/batch/v1/?(?:\?.*)?|\?rest_route=/batch/v1(?:&amp;.*)?)$</url>
+        <match type="pcre2">"POST\s+</match>
+        <options>no_log</options>
+        <description>ORANGEBOX: POST HTTP 400 al endpoint WordPress REST Batch desde $(srcip); señal auxiliar de sondeo/explotación.</description>
+        <group>wordpress,rest_api,orangebox_wp_batch_signal,orangebox_web_attack_signal,</group>
+    </rule>
+
+    <!-- Tres POST 400 contra REST Batch desde una misma IP en tres minutos. -->
+    <rule id="10057" level="14" frequency="3" timeframe="180" ignore="300">
+        <if_matched_sid>10056</if_matched_sid>
+        <same_srcip />
+        <list field="srcip" lookup="not_address_match_key">etc/lists/orangebox-web-discovery-proxies</list>
+        <description>ALERTA CRITICA: Posible abuso/explotacion de WordPress REST Batch: 3 POST HTTP 400 desde $(srcip) en 180 segundos. Se aplica firewall-drop por 24 horas.</description>
+        <mitre>
+            <id>T1190</id>
+            <id>T1595.002</id>
+        </mitre>
+        <group>wordpress,web,rest_api,sqli,exploit_attempt,attack,orangebox_web_auto_block,orangebox_immediate,</group>
+    </rule>
+
+    <!-- Señal auxiliar: GET 404 a scripts PHP bajo uploads. -->
+    <rule id="10058" level="1">
+        <if_sid>31101</if_sid>
+        <id>^404$</id>
+        <url type="pcre2">(?i)^/wp-content/uploads/.+\.php(?:\?.*)?$</url>
+        <match type="pcre2">"GET\s+</match>
+        <options>no_log</options>
+        <description>ORANGEBOX: GET HTTP 404 a un PHP inexistente bajo wp-content/uploads desde $(srcip); posible verificacion de webshell/payload.</description>
+        <group>wordpress,web,webshell,reconnaissance,orangebox_wp_upload_php_probe,</group>
+    </rule>
+
+    <!-- Tres nombres PHP distintos bajo uploads desde una misma IP en 60 s. -->
+    <rule id="10059" level="14" frequency="3" timeframe="60" ignore="300">
+        <if_matched_sid>10058</if_matched_sid>
+        <same_srcip />
+        <different_url />
+        <list field="srcip" lookup="not_address_match_key">etc/lists/orangebox-web-discovery-proxies</list>
+        <description>ALERTA CRITICA: Enumeracion automatizada de scripts PHP bajo wp-content/uploads: 3 rutas distintas con HTTP 404 desde $(srcip) en 60 segundos. Se aplica firewall-drop por 24 horas.</description>
+        <mitre>
+            <id>T1595.002</id>
+            <id>T1505.003</id>
+        </mitre>
+        <group>wordpress,web,webshell,reconnaissance,exploit_attempt,attack,orangebox_web_auto_block,orangebox_immediate,</group>
+    </rule>
+
 </group>
 
 <!-- =================================================================
