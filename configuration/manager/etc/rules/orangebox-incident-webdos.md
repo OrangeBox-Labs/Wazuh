@@ -10,7 +10,7 @@ This document records the detection coverage added after the `host.example.inval
 | `10821` | High-confidence credential path returns HTTP 2xx | 24h `firewall-drop`, except validated reverse proxies |
 | `10822` | 3 different sensitive URLs from same source in 60s | 24h `firewall-drop`, except validated reverse proxies |
 | `10823` | Same sensitive URL repeated 3 times in 30s | 24h `firewall-drop`, except validated reverse proxies |
-| `10824` | `Serf/1.3.9` + `mod_pagespeed/1.13.35.2` User-Agent | Context |
+| `10824` | `Serf/1.3.9` + `mod_pagespeed/198.51.100.2` User-Agent | Context |
 | `10825` | 20 `mod_pagespeed` signals from same source in 30s | Alert only; never block local source |
 | `10826` | `Claude-SearchBot` / `SemrushBot` with `?k=xxxxx` / `page=` cache-bypass pattern | Context |
 | `10827` | Same bot/cache-bypass URL repeated 20 times in 60s | Alert only |
