@@ -1797,7 +1797,7 @@ class ManagedCpanelDnsExceptionScopeTests(unittest.TestCase):
         self.assertTrue(is_managed_cpanel_dns_agent(alert))
 
 
-class CloudlatamCometRuntimeChurnTests(unittest.TestCase):
+class ManagedCpanelDnsCometRuntimeChurnTests(unittest.TestCase):
     def test_allowed_comet_cron_and_systemd_changes_are_not_hash_or_diff_bound(self):
         cases = (
             ("10035", "/etc/cron.d/backup_jobs_helper", "modified", "scheduled"),
