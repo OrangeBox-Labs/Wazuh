@@ -310,10 +310,10 @@
     -->
     <rule id="20011" level="3">
         <if_sid>10001</if_sid>
-        <hostname type="pcre2">^mail\.example\.invalid$</hostname>
+        <hostname type="pcre2">^mail\.jhg\.cl$</hostname>
         <srcip>192.0.2.19</srcip>
         <user type="pcre2">^zimbra$</user>
-        <match type="pcre2">Accepted publickey for zimbra from 192\.0\.2\.19 port [0-9]+ ssh2:</match>
+        <match type="pcre2">Accepted publickey for zimbra from 192\.168\.1\.9 port [0-9]+ ssh2:</match>
         <description>EXCEPCION OPERACIONAL: SSH de Zimbra hacia la propia IP LAN de mail.example.invalid.</description>
         <group>authentication_success,orangebox_exception,orangebox_whitelist,zimbra,</group>
     </rule>
