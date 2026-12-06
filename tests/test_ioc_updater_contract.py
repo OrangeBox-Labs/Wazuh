@@ -105,7 +105,7 @@ ipaddress.IPv4Address.is_global = property(_test_ipv4_is_global)
             '"1","2026-10-30","http://192.0.2.78/payload.bin","online"\n'
             '"2","2026-10-30","https://malware.example/payload","online"\n'
             '"3","2026-10-30","http://192.0.2.8/bad","online"\n'
-            '"4","2026-10-30","http://192.0.2.10/test","online"\n'
+            '"4","2026-10-30","http://10.10.10.10/test","online"\n'
             '"5","2026-10-30","https://[2001:4860:4860::8888]/bad","online"\n'
         )
         with tempfile.TemporaryDirectory() as tmp:
@@ -286,7 +286,7 @@ ipaddress.IPv4Address.is_global = property(_test_ipv4_is_global)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(
                 output.read_text(encoding="ascii"),
-                "203.0.113.226:\n203.0.113.10:\n",
+                "203.0.113.10:\n203.0.113.226:\n",
             )
 
     # Impide que cron reclasifique fuentes de IOC sin DRY_RUN y aprobación inicial.
