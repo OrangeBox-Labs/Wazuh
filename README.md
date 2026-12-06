@@ -1,167 +1,90 @@
 # OrangeBox · Wazuh
 
-> Reglas, configuración y herramientas Wazuh para seguridad, FIM, YARA, Active Response y monitoreo de servidores Linux.
+> Reglas, configuraciones de referencia y herramientas para mejorar la seguridad de Wazuh en Linux Enterprise.
 
 [![OrangeBox IT Services](https://img.shields.io/badge/OrangeBox-IT%20Services-ff6a00?style=for-the-badge)](https://www.orangebox.cl/)
 [![Wazuh](https://img.shields.io/badge/Wazuh-security-0073c6?style=for-the-badge)](https://wazuh.com/)
-[![Bash](https://img.shields.io/badge/Bash-tooling-121011?style=for-the-badge&logo=gnu-bash&logoColor=white)](https://www.gnu.org/software/bash/)
 
-## Seguridad Linux con Wazuh
+## Qué contiene
 
-Repositorio técnico de **OrangeBox IT Services** para desplegar y mantener **Wazuh Manager, Wazuh Agent, File Integrity Monitoring (FIM), YARA, Active Response, reglas de detección y automatizaciones de seguridad** en infraestructura Linux Enterprise.
+Este repositorio publica componentes reutilizables de OrangeBox para Wazuh Manager y Agent: reglas, decoders, perfiles FIM, integraciones, herramientas, reportes, pruebas y documentación. Está orientado a detección de amenazas, integridad de archivos, autenticación, explotación web, correo, IOC, YARA y Active Response.
 
-El proyecto está orientado a operaciones reales de seguridad: detección de malware y webshells, cambios de archivos, accesos SSH, escalamiento de privilegios, brute force, indicadores de compromiso (IOC), respuesta automática y reportes de seguridad.
+**Es una distribución de referencia sanitizada, no una copia literal de una infraestructura productiva.** Los hostnames, direcciones, grupos, destinatarios y CDB que aparecen aquí son ejemplos. Antes de desplegar, cada organización debe adaptar y validar esos valores.
+
+## Alcance y relación con la fuente de verdad
+
+La implementación completa se mantiene en un repositorio privado de ingeniería de OrangeBox. Este proyecto público es una distribución derivada y revisada:
+
+- No es un mirror Git del repositorio privado y no contiene su historial.
+- Los componentes genéricos se sincronizan después de revisar código, configuración, pruebas y documentación.
+- Los datos privados se sustituyen por placeholders, nombres `example.invalid`, correos `example.com` / `example.test` y direcciones TEST-NET.
+- Las listas de clientes, proxies reales, IOC operacionales, crons individuales, inventarios, logs, capturas y paquetes privados se excluyen.
+- No se deben inferir hosts, topología, rangos permitidos ni destinatarios de los ejemplos publicados.
+
+La política completa está en [SANITIZATION.md](SANITIZATION.md). Las entradas genéricas de las CDB son plantillas: reemplácelas localmente por valores verificados antes de habilitar una detección que dependa de ellas.
 
 ## Estructura
 
 ```text
-configuration/
-└── manager/            # Árbol que se instala bajo /var/ossec
-    ├── bin/            # Actualizadores y utilidades del Manager
-    └── etc/
-        ├── cron.d/     # Tareas programadas
-        ├── decoders/   # Decoders propios
-        ├── lists/      # CDB y listas de contexto
-        ├── rules/      # Reglas OrangeBox
-        └── shared/     # Perfiles de agentes
-
-packages/agent/         # Builder del RPM OPT
-tools/                  # Instaladores y herramientas auxiliares
-tests/                  # Pruebas; nunca se despliega al Manager
-docs/                   # Documentación técnica transversal
+configuration/manager/   Configuración de Manager, reglas, decoders y perfiles
+packages/agent/          Builder de paquetes OPT
+tools/                   Instaladores y utilidades
+tests/                   Pruebas; no se despliegan al Manager
+docs/                    Guías técnicas
+articles/                Material técnico publicable
 ```
 
-Los árboles `configuration/` mantienen la estructura de instalación de Wazuh para facilitar despliegues mediante `rsync`.
+El árbol `configuration/manager/` refleja la raíz de instalación de Wazuh y puede servir como base para despliegues controlados. No se recomienda ejecutar un `rsync` indiscriminado ni copiar la configuración sin revisar las secciones locales de cada entorno.
 
-## FIM y detección
+## Componentes
 
-La política de **File Integrity Monitoring** se distribuye por perfiles:
+### Reglas y perfiles
 
-```text
-configuration/manager/etc/shared/
-├── default/
-├── cpanel/
-├── zimbra/
-└── webserver/
-```
+Los rulesets están en `configuration/manager/etc/rules/` y tienen documentación adyacente. Los decoders propios están en `configuration/manager/etc/decoders/`. Los perfiles compartidos (`default`, `cpanel`, `zimbra`, `webserver`) viven en `configuration/manager/etc/shared/`.
 
-El perfil común cubre mecanismos generales de compromiso, persistencia, credenciales y escalamiento. Los perfiles específicos agregan solamente las rutas y controles propios de cada plataforma.
+La política FIM debe revisarse junto con las reglas que consumen sus eventos. Las excepciones deben ser específicas y verificables; evitar whitelists globales por proceso, ruta, usuario o grupo.
 
-## YARA + Wazuh
+### Integraciones y respuesta
 
-La integración **FIM → YARA** permite analizar archivos detectados por Wazuh usando reglas oficiales de Yara-Rules.
+- `custom-orangebox-email.py` controla notificaciones, agrupación y deduplicación. Una supresión de correo no elimina la alerta original de Wazuh.
+- `orangebox_active_response.py` lee la política configurada de Active Response.
+- `vulnerability-alerts/` consolida los hallazgos CVE.
+- `reports/` genera resúmenes y reportes detallados.
+- `tools/agent/install.sh` instala el conjunto de componentes del Agent, según sus opciones.
 
-La integración del Agent se instala mediante:
+Active Response puede bloquear tráfico o poner archivos en cuarentena. Revise los selectores, exclusiones, timeouts y alcance local antes de habilitarlo.
 
-```text
-tools/agent/install.sh
-```
+## Instalación y adaptación
 
-El instalador genera directamente en el cliente el runtime YARA y la cuarentena Active Response. No hay instaladores YARA secundarios.
+1. Revise [SANITIZATION.md](SANITIZATION.md) y sustituya cada valor de ejemplo.
+2. Adapte `ossec.conf`, destinatarios, Manager/Indexer, proxies, grupos y CDB a su topología real.
+3. Revise las reglas y los perfiles que se aplican a cada grupo de Agents.
+4. Valide sintaxis y reglas antes de reiniciar servicios.
+5. Despliegue primero en un entorno de prueba y confirme los eventos y respuestas en el Manager y en el Agent.
 
-El proyecto registra la versión/commit del ruleset descargado para facilitar auditoría y trazabilidad.
+GitHub Actions valida el contenido del repositorio; **no despliega cambios** a ninguna instalación Wazuh.
 
-## Active Response
-
-El repositorio incluye herramientas y configuración para respuestas automáticas frente a eventos de seguridad, incluyendo escenarios de:
-
-- bloqueo de IP mediante firewall-drop
-- indicadores de compromiso
-- brute force
-- detección de malware y webshell
-- eventos de autenticación
-- cambios de archivos críticos
-
-## Plataformas
-
-La configuración contempla perfiles para servidores Linux Enterprise y cargas como:
-
-- RHEL, AlmaLinux y Rocky Linux
-- Zimbra / Carbonio
-- servidores web
-- cPanel
-- servicios Linux críticos
-
-## Deploy
-
-**GitHub Actions valida el repositorio, pero no despliega cambios al Wazuh Manager.** Para aplicar la corrección FIM GCP hay que instalar la regla y la validación de correo integrada en el propio script, validar y reiniciar:
+## Validación
 
 ```bash
-install -o root -g wazuh -m 0640 \
-  configuration/manager/etc/rules/orangebox-hardening.xml \
-  /var/ossec/etc/rules/orangebox-hardening.xml
-
-install -o root -g wazuh -m 0640 \
-  configuration/manager/etc/rules/orangebox-web.xml \
-  /var/ossec/etc/rules/orangebox-web.xml
-
-install -o root -g wazuh -m 0750 \
-  configuration/manager/integrations/custom-orangebox-email.py \
-  /var/ossec/integrations/custom-orangebox-email.py
-
-python3 - <<'PY'
-import ast
-from pathlib import Path
-
-path = Path("/var/ossec/integrations/custom-orangebox-email.py")
-ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-print(f"Python OK: {path}")
-PY
-
-/var/ossec/bin/wazuh-analysisd -t &&
-systemctl restart wazuh-manager &&
-cmp -s configuration/manager/etc/rules/orangebox-hardening.xml \
-  /var/ossec/etc/rules/orangebox-hardening.xml &&
-cmp -s configuration/manager/etc/rules/orangebox-web.xml \
-  /var/ossec/etc/rules/orangebox-web.xml &&
-cmp -s configuration/manager/integrations/custom-orangebox-email.py \
-  /var/ossec/integrations/custom-orangebox-email.py
+python3 -m unittest discover -s tests -p 'test_*.py' -v
+bash tests/test_agent_audit_rotation.sh
 ```
 
-El reinicio ocurre solo después de que Python y `wazuh-analysisd -t` validen. El filtro es fail-open: cualquier evento incompleto o que no sea la reescritura GCP exacta sigue enviando correo. La alerta válida permanece visible en Wazuh.
+El workflow **OrangeBox regression tests** verifica sintaxis Python, Bash, XML y las suites unitarias. La prueba `tests/test-ioc-active-response.sh` necesita un Wazuh Manager instalado y `wazuh-logtest`; no forma parte de la CI genérica.
 
+## Documentación
 
-Wazuh Agent:
+- [Arquitectura de referencia](ARCHITECTURE.md)
+- [Estado del repositorio](SYSTEM_STATUS.md)
+- [Política de sanitización](SANITIZATION.md)
+- [Árbol de configuración](configuration/README.md)
+- [Pruebas](tests/README.md)
 
-```bash
-cd tools/agent
-./install.sh
-```
-
-El instalador adapta automáticamente la ruta del Agent entre `/var/ossec` y `/opt/ossec` según el tipo de instalación.
-
-## Filosofía OrangeBox
-
-**Seguridad operable y auditable.**
-
-Las reglas y scripts deben poder revisarse, probarse y desplegarse sin depender de una caja negra.
+La documentación detallada de reglas, decoders, integraciones y perfiles se mantiene junto a sus archivos.
 
 ## OrangeBox IT Services
 
 Enterprise Linux · Wazuh · Security · Monitoring · Zimbra · VMware · Infrastructure
 
 https://www.orangebox.cl/
-
-### Keywords
-
-Wazuh, Wazuh Manager, Wazuh Agent, Wazuh rules, Wazuh FIM, File Integrity Monitoring, YARA, Active Response, malware detection, webshell detection, IOC, threat detection, Linux security, Linux monitoring, SSH security, brute force detection, RHEL, AlmaLinux, Rocky Linux, Zimbra security, Carbonio security, enterprise security, SIEM, XDR, OrangeBox.
-
-## Documentación
-
-La documentación técnica se mantiene junto al componente que documenta, usando el mismo nombre base con extensión `.md`. Por ejemplo: `orangebox-auth.xml` + `orangebox-auth.md`, `agent.conf` + `agent.md` y `custom-orangebox-email.py` + `custom-orangebox-email.md`.
-
-La guía [Hardening web/DoS derivado de incidentes](docs/incident-derived-webdos-hardening.md) explica el origen, alcance y límites de las detecciones de disponibilidad y reconocimiento web.
-
-Los reportes de seguridad usan un único motor v4. El reporte ejecutivo y el detallado se generan en la misma ejecución; el detallado se entrega como ZIP. La implementación está en `configuration/manager/reports/orangebox-security-report.py` y la documentación en los archivos `.md` del mismo directorio.
-
-## Estado del sistema y pruebas
-
-El inventario de componentes, sus dependencias, políticas de Active Response y diferencias propias de esta distribución están en [`SYSTEM_STATUS.md`](SYSTEM_STATUS.md).
-
-El directorio `tests/` contiene pruebas de desarrollo y no forma parte del despliegue de `/var/ossec`. La suite unitaria se ejecuta con:
-
-```bash
-python3 -m unittest discover -s tests -p 'test_*.py' -v
-```
-
-La prueba `tests/test-ioc-active-response.sh` requiere un Wazuh Manager real y `wazuh-logtest`; es una integración manual de solo lectura. El workflow `OrangeBox regression tests` valida automáticamente sintaxis Python, Bash, XML y las suites unitarias.
