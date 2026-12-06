@@ -227,7 +227,7 @@ Estas reglas aprovechan los eventos nativos `550` y `553`. No se crea otro mecan
 
 ### 20069 — Actualización Whodata BitNinja mediante dpkg
 
-La excepción `20069` suprime el evento Who-Data observado en `webserver.example.invalid` cuando `/usr/bin/dpkg` ejecutado como root añade exactamente el mismo bloque de integración con nftables a `/etc/systemd/system/bitninja.service`.
+La excepción `20069` suprime el evento Who-Data observado en `webserver02.example.invalid` cuando `/usr/bin/dpkg` ejecutado como root añade exactamente el mismo bloque de integración con nftables a `/etc/systemd/system/bitninja.service`.
 
 El evento puede llegar como `mode=whodata` cuando la instalación se realiza mediante `apt-get`/`dpkg`, por lo que no coincide con la excepción `20066`, que cubre el escaneo programado. La regla nueva tiene nivel 0 y evita que este cambio operacional genere una alerta. Exige agente, modo, proceso, usuario, UID, ruta y diff exactos. No filtra otras unidades, otros procesos ni cambios de `ExecStart` u otras directivas; estos siguen protegidos por la regla crítica `10034`.
 
@@ -250,7 +250,7 @@ La excepción exige `mode=scheduled`, el archivo exacto y el diff completo de la
 
 ### 20070 — Limpieza de temporales \`.dpkg-new\` en SYSTEMD
 
-La alerta observada en \`webserver.example.invalid\` no correspondía a la eliminación de unidades activas. Los cuatro eventos eran archivos de staging terminados en \`.dpkg-new\`, eliminados por \`/usr/bin/dpkg\` cuyo proceso padre era \`/usr/bin/apt-get\`, ambos ejecutados como root.
+La alerta observada en \`webserver02.example.invalid\` no correspondía a la eliminación de unidades activas. Los cuatro eventos eran archivos de staging terminados en \`.dpkg-new\`, eliminados por \`/usr/bin/dpkg\` cuyo proceso padre era \`/usr/bin/apt-get\`, ambos ejecutados como root.
 
 La regla 20070 hereda de \`10044\`, pero solo rebaja a nivel 3 cuando coinciden el agente exacto, \`mode=whodata\`, las cuatro rutas SocialBee/XOVI con sufijo \`.dpkg-new\`, \`process_name=/usr/bin/dpkg\`, \`parent_name=/usr/bin/apt-get\`, usuario root y UID efectivo 0. El nivel 3 conserva el evento para auditoría, pero queda bajo el umbral de correo.
 
@@ -258,7 +258,7 @@ No cubre los archivos definitivos \`.service\`/\`.timer\`, otras unidades, \`.dp
 
 ### 20071 — Limpieza del temporal WP Toolkit en CRON
 
-La alerta observada en `cpanel.example.invalid` correspondía a la eliminación de
+La alerta observada en `cpanel01.example.invalid` correspondía a la eliminación de
 `/etc/cron.d/wp-toolkit-update.dpkg-new`, un archivo temporal de staging de
 `dpkg`, no al cron activo `/etc/cron.d/wp-toolkit-update`. Who-Data atribuyó
 la operación a `/usr/bin/dpkg`, con padre `/usr/bin/apt-get`, ejecutados como
