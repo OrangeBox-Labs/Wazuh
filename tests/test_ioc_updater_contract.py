@@ -33,7 +33,7 @@ class IOCUpdaterContractTests(unittest.TestCase):
     # Extrae el validador de la CDB curada para probarlo de forma aislada.
     def parser_with_testnet_accepted(self):
         """Trata los rangos RFC 5737 como globales solo dentro del test aislado."""
-        parser = self.parser_with_testnet_accepted()
+        parser = self.embedded_parser()
         shim = """import ipaddress
 _original_ipv4_is_global = ipaddress.IPv4Address.is_global
 _test_networks = (
@@ -98,7 +98,7 @@ ipaddress.IPv4Address.is_global = property(_test_ipv4_is_global)
     # Verifica extracción de IPs globales y exclusión de destinos reservados/IPv6.
     def test_inline_csv_parser_extracts_only_global_ipv4_hosts(self):
         """Valida que el parser acepte solo hostnames con IPv4 pública."""
-        parser = self.embedded_parser()
+        parser = self.parser_with_testnet_accepted()
         csv_data = (
             '# URLhaus recent CSV\n'
             '"ID","Dateadded","URL","URL status"\n'
@@ -128,7 +128,7 @@ ipaddress.IPv4Address.is_global = property(_test_ipv4_is_global)
     # Comprueba el encabezado real de exportación URLhaus aunque venga comentado.
     def test_inline_csv_parser_accepts_comment_prefixed_urlhaus_header(self):
         """Comprueba que se reconozca la cabecera URLhaus aunque venga precedida por comentarios."""
-        parser = self.embedded_parser()
+        parser = self.parser_with_testnet_accepted()
         csv_data = (
             "# URLhaus recent export\n"
             "# This is descriptive metadata\n"
