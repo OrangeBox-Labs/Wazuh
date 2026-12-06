@@ -388,7 +388,7 @@ class SystemdServiceUnitDeletionEmailIntegrationTests(unittest.TestCase):
             "/etc/systemd/system/dovecot.service;6b0e3823",
             "/etc/systemd/system/dovecot.service",
             "/etc/systemd/system/postfix.service;ABCDEF12",
-            "/etc/systemd/system/example@worker.example.invalid",
+            "/etc/systemd/system/example@worker.service",
             "/etc/systemd/system/multi-user.target.wants/lvestats.service;6b0e3823",
             "/etc/systemd/user/example-user.service",
             "/etc/systemd/user/default.target.wants/example-user.service;abcdef1234567890",
@@ -445,7 +445,7 @@ class SystemdServiceUnitDeletionEmailIntegrationTests(unittest.TestCase):
         filter_call = source.index(
             "if _is_expected_systemd_service_unit_deletion(alert_json):"
         )
-        group_scope = source.index("_managed_cpanel_dns_fim_exception_scope =")
+        group_scope = source.index("_managed_cpanel_dns_fim_scope =")
         normal_flow = source.index("description = alert_json.get(", filter_call)
         self.assertLess(filter_call, group_scope)
         self.assertLess(filter_call, normal_flow)
@@ -1666,7 +1666,7 @@ class OperationalExceptionDispatchTests(unittest.TestCase):
     def test_google_hosts_rewrite_dispatch_runs_before_managed_cpanel_dns_profile_gate(self):
         source = INTEGRATION.read_text(encoding="utf-8")
         dispatch = source.index("if _is_expected_google_hosts_rewrite(alert_json):")
-        profile_gate = source.index("_managed_cpanel_dns_fim_exception_scope = (")
+        profile_gate = source.index("_managed_cpanel_dns_fim_scope = (")
         self.assertLess(dispatch, profile_gate)
 
     def test_new_filters_are_dispatched_before_email_rendering(self):
@@ -1702,7 +1702,7 @@ class OperationalExceptionDispatchTests(unittest.TestCase):
 
     def test_jetapps_filter_remains_inside_managed_cpanel_dns_group_gate(self):
         source = INTEGRATION.read_text(encoding="utf-8")
-        group_gate = source.index("if _managed_cpanel_dns_fim_exception_scope:")
+        group_gate = source.index("if _managed_cpanel_dns_fim_scope:")
         call = source.index("if _is_expected_jetapps_cron_reschedule(alert_json):")
         render_at = source.index("description = alert_json.get(")
         self.assertGreater(call, group_gate)
@@ -1710,7 +1710,7 @@ class OperationalExceptionDispatchTests(unittest.TestCase):
 
     def test_generic_google_hosts_validators_run_outside_managed_cpanel_dns_group_gate(self):
         source = INTEGRATION.read_text(encoding="utf-8")
-        group_gate = source.index("if _managed_cpanel_dns_fim_exception_scope:")
+        group_gate = source.index("if _managed_cpanel_dns_fim_scope:")
         for name in (
             "_is_google_hosts_semantic_noop",
             "_is_expected_google_sudoers_recreation",
@@ -2130,7 +2130,7 @@ class PamTemporaryCleanupTests(unittest.TestCase):
 
     def test_pam_rule_10043_is_in_the_operational_exception_dispatch_scope(self):
         source = INTEGRATION.read_text(encoding="utf-8")
-        marker = "_managed_cpanel_dns_fim_exception_scope = ("
+        marker = "_managed_cpanel_dns_fim_scope = ("
         start = source.index(marker)
         end = source.index("\n)", start)
         self.assertIn('"10043"', source[start:end])
@@ -2232,7 +2232,7 @@ class PamTemporaryCleanupTests(unittest.TestCase):
         source = INTEGRATION.read_text(encoding="utf-8")
         self.assertIn("def _is_expected_sshd_pam_lock_cleanup(alert_json):", source)
         dispatch = source.index("if _is_expected_sshd_pam_lock_cleanup(alert_json):")
-        group_gate = source.index("_managed_cpanel_dns_fim_exception_scope = (")
+        group_gate = source.index("_managed_cpanel_dns_fim_scope = (")
         self.assertLess(dispatch, group_gate)
 
 
