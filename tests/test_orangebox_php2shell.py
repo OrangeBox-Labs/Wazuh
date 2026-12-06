@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import ast
 import re
 import sys
 import unittest
@@ -7,6 +8,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RULE_FILE = REPO_ROOT / "configuration" / "manager" / "etc" / "rules" / "orangebox-php2shell.xml"
+EMAIL_SCRIPT = REPO_ROOT / "configuration" / "manager" / "integrations" / "custom-orangebox-email.py"
 INCIDENT_FIXTURE = REPO_ROOT / "tests" / "fixtures" / "web-ioc-99906.log"
 MANAGER_CONF = REPO_ROOT / "configuration" / "manager" / "etc" / "ossec.conf"
 
@@ -143,6 +145,28 @@ class PHP2ShellRuleTests(unittest.TestCase):
         self.assertEqual(result["timeout_seconds"], 86400)
         self.assertEqual(result["location"], "local")
         self.assertEqual(result["matched_by"], ["rules_group:orangebox_web_auto_block,"])
+
+    def test_repeated_non_ioc_php2shell_suppresses_only_its_email(self):
+        """La regla 10051 no envía correo, pero conserva su alerta y Active Response."""
+        tree = ast.parse(EMAIL_SCRIPT.read_text(encoding="utf-8"), filename=str(EMAIL_SCRIPT))
+        assignment = next(
+            node for node in tree.body
+            if isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Name) and target.id == "NO_EMAIL_RULES"
+                for target in node.targets
+            )
+        )
+        no_email_rules = ast.literal_eval(assignment.value)
+
+        self.assertIn("10051", no_email_rules)
+        for rule_id in ("10050", "10052", "10053", "10054"):
+            self.assertNotIn(rule_id, no_email_rules)
+
+        rule = self.rules["10051"]
+        self.assertEqual(rule.get("level"), "12")
+        self.assertIn("orangebox_web_auto_block", rule.findtext("group", ""))
+        self.assertIn("orangebox_immediate", rule.findtext("group", ""))
 
     def test_php2shell_rules_do_not_define_embedded_active_response(self):
         """Evita duplicar Active Response dentro de las reglas PHP2Shell."""
