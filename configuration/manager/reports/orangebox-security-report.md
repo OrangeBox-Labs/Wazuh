@@ -116,7 +116,7 @@ La pertenencia de cada servidor se obtiene desde Wazuh usando agent_groups. No e
 Con:
 
 ~~~~bash
-/var/ossec/reports/orangebox-security-report.py --yesterday --group CLIENTE_02,CLIENTE_03 --email <destinatario>
+/var/ossec/reports/orangebox-security-report.py --yesterday --group CLIENTE_01,CLIENTE_02 --email <destinatario>
 ~~~~
 
 el reporte considera solo los servidores pertenecientes a esos grupos.
