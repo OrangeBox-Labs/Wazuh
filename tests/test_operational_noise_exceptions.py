@@ -12,6 +12,7 @@ AUTH_FILE = RULES_DIR / "orangebox-auth.xml"
 HARDENING_FILE = RULES_DIR / "orangebox-hardening.xml"
 MAIL_FILE = RULES_DIR / "orangebox-mail.xml"
 IOC_FILE = RULES_DIR / "orangebox-ioc.xml"
+BEHAVIOR_FILE = RULES_DIR / "orangebox-behavior.xml"
 MANAGER_CONF = ROOT / "configuration" / "manager" / "etc" / "ossec.conf"
 
 
@@ -346,6 +347,76 @@ class IntegrationThresholdTests(unittest.TestCase):
             for rule_id in ids:
                 with self.subTest(rule_id=rule_id):
                     self.assertLess(int(by_id[rule_id].get("level")), email_levels[0])
+
+
+
+class ZimbraNcatSyscallExceptionTests(unittest.TestCase):
+    """La excepción SYSCALL de ncat queda limitada al proceso de servicio Zimbra."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.root = load_rules(BEHAVIOR_FILE)
+        cls.rules = {rule.get("id"): rule for rule in cls.root.iter("rule")}
+
+    def test_exception_matches_the_observed_zimbra_syscall_fingerprint_only(self):
+        rule = self.rules["20084"]
+        self.assertEqual(rule.get("level"), "0")
+        self.assertEqual(rule.findtext("if_sid"), "10610")
+
+        profile = rule.find("list")
+        self.assertEqual(profile.get("field"), "hostname")
+        self.assertEqual(profile.get("lookup"), "match_key_value")
+        self.assertEqual(profile.get("check_value"), "^zimbra$")
+        self.assertEqual(profile.text, "etc/lists/orangebox-zimbra-agents")
+
+        pattern = re.compile(rule.findtext("match") or "")
+        sample = (
+            "type=SYSCALL msg=audit(1796596095.309:1601959): arch=c000003e "
+            "syscall=59 success=yes exit=0 a0=111 a1=222 a2=333 a3=1b6 items=2 "
+            "ppid=1234 pid=1235 auid=995 uid=995 gid=995 euid=995 suid=995 "
+            "fsuid=995 egid=995 sgid=995 fsgid=995 tty=(none) ses=100 "
+            'comm="nc" exe="/usr/bin/ncat" subj=kernel key="audit-wazuh-c"\x1d'
+            'ARCH=x86_64 SYSCALL=execve AUID="zimbra" UID="zimbra" GID="zimbra" '
+            'EUID="zimbra" SUID="zimbra" FSUID="zimbra" EGID="zimbra" '
+            'SGID="zimbra" FSGID="zimbra"'
+        )
+        self.assertRegex(sample, pattern)
+
+        rejected = (
+            sample.replace('AUID="zimbra"', 'AUID="root"'),
+            sample.replace('comm="nc"', 'comm="ncat"'),
+            sample.replace('exe="/usr/bin/ncat"', 'exe="/usr/bin/netcat"'),
+            sample.replace("tty=(none)", "tty=pts0"),
+            sample.replace('key="audit-wazuh-c"', 'key="other-audit-key"'),
+            sample.replace("success=yes", "success=no"),
+        )
+        for variant in rejected:
+            with self.subTest(variant=variant):
+                self.assertNotRegex(variant, pattern)
+
+    def test_critical_scanner_detection_and_cdb_entry_remain_intact(self):
+        detector = self.rules["10610"]
+        self.assertEqual(detector.get("level"), "14")
+        self.assertEqual(detector.findtext("if_sid"), "80792")
+        self.assertEqual(detector.find("list").get("field"), "audit.command")
+        self.assertEqual(
+            detector.find("list").text,
+            "etc/lists/orangebox-suspicious-programs",
+        )
+
+        suspicious = (
+            ROOT / "configuration" / "manager" / "etc" / "lists"
+            / "orangebox-suspicious-programs"
+        ).read_text(encoding="utf-8")
+        self.assertIn("ncat:scanner", suspicious)
+
+        occurrences = sum(
+            1
+            for path in RULES_DIR.glob("*.xml")
+            for rule in load_rules(path).iter("rule")
+            if rule.get("id") == "20084"
+        )
+        self.assertEqual(occurrences, 1)
 
 
 if __name__ == "__main__":

@@ -42,3 +42,13 @@ AUID/UID/GID=zimbra
 ```
 
 La excepción está respaldada por la CDB dinámica `orangebox-zimbra-agents`. No se excluye `nc` de forma global: cualquier otro uso de `nc` mantiene la detección `10610`.
+
+## 20084 — Excepción Zimbra para registros auditd SYSCALL
+
+La alerta recibida contiene un registro SYSCALL de execve, pero no incorpora los registros EXECVE ni CWD. Por eso no es posible validar los argumentos de nc ni el destino/puerto a partir de ese evento.
+
+La regla 20084 silencia únicamente eventos que cumplan simultáneamente estas condiciones: agente perteneciente a la CDB dinámica orangebox-zimbra-agents, ejecución exitosa x86_64 sin TTY, comm="nc", exe="/usr/bin/ncat", clave audit-wazuh-c y todas las identidades auditadas (AUID, UID, GID, EUID, SUID, FSUID, EGID, SGID, FSGID) iguales a zimbra.
+
+**Límite deliberado:** como el evento no entrega argv ni CWD, la excepción no puede garantizar que el destino sea localhost:7171. Por tanto, también silenciará otra invocación de ese mismo ejecutable que se realice con la misma identidad y huella de proceso en un agente del grupo zimbra. No silencia ncat para otros usuarios, agentes fuera del perfil, TTY interactiva ni otros ejecutables.
+
+La excepción original 20055 se conserva y sigue siendo más estricta: exige el comando completo /usr/bin/nc -w 15 localhost 7171 y CWD=/opt/zimbra.

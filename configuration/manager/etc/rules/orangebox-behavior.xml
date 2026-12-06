@@ -118,4 +118,30 @@
         <group>orangebox,behavior,whitelist,zimbra,orangebox_exception,</group>
     </rule>
 
+
+    <!--
+        20084 - EXCEPCION ZIMBRA PARA EVENTOS AUDITD SYSCALL.
+
+        El evento observado llega como un registro SYSCALL individual: no contiene
+        los registros EXECVE/CWD con argv y directorio de trabajo que exige 20055.
+        Se limita esta variante a:
+          - agentes del grupo dinamico Wazuh zimbra;
+          - syscall execve exitoso en x86_64;
+          - tty=(none);
+          - comm="nc" y exe="/usr/bin/ncat";
+          - AUID/UID/GID/EUID/SUID/FSUID/EGID/SGID/FSGID = zimbra;
+          - clave auditd audit-wazuh-c.
+
+        Como el registro no expone argumentos, esta excepcion no valida destino
+        ni puerto: silencia cualquier invocacion que comparta exactamente esta
+        huella de proceso y contexto de servicio. No excluye ncat globalmente.
+    -->
+    <rule id="20084" level="0">
+        <if_sid>10610</if_sid>
+        <list field="hostname" lookup="match_key_value" check_value="^zimbra$">etc/lists/orangebox-zimbra-agents</list>
+        <match type="pcre2">(?s)type=SYSCALL.*?syscall=59\s+success=yes.*?tty=\(none\).*?comm="nc"\s+exe="/usr/bin/ncat".*?key="audit-wazuh-c".*?SYSCALL=execve AUID="zimbra"\s+UID="zimbra"\s+GID="zimbra"\s+EUID="zimbra"\s+SUID="zimbra"\s+FSUID="zimbra"\s+EGID="zimbra"\s+SGID="zimbra"\s+FSGID="zimbra"</match>
+        <description>EXCEPCION OPERACIONAL: nc/ncat ejecutado por la cuenta de servicio zimbra en un agente Zimbra/Carbonio.</description>
+        <group>orangebox,behavior,whitelist,zimbra,orangebox_exception,</group>
+    </rule>
+
 </group>
