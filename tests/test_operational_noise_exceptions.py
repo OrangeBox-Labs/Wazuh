@@ -90,19 +90,19 @@ class GoogleCloudHostsExceptionsTests(unittest.TestCase):
             "8d7\n< 169.254.169.254 metadata.google.internal # Added by Google - MDS\n"
             "9a9\n> 169.254.169.254 metadata.google.internal # Added by Google - MDS\n",
             # Hostname d/a diff observed on ns1.
-            "8d7\n< 192.0.2.3 ns1.example.invalid ns1 # Added by Google - Hostname\n"
-            "9a9\n> 192.0.2.3 ns1.example.invalid ns1 # Added by Google - Hostname\n",
+            "8d7\n< 192.0.2.3 dns01.example.invalid ns1 # Added by Google - Hostname\n"
+            "9a9\n> 192.0.2.3 dns01.example.invalid ns1 # Added by Google - Hostname\n",
             # MDS c diff.
             "4c4\n< 169.254.169.254 metadata.google.internal # Added by Google\n"
             "---\n> 169.254.169.254 metadata.google.internal # Added by Google - MDS\n",
             # Hostname c diff.
-            "4c4\n< 192.0.2.3 ns1.example.invalid ns1 # Added by Google\n"
-            "---\n> 192.0.2.3 ns1.example.invalid ns1 # Added by Google - Hostname\n",
+            "4c4\n< 192.0.2.3 dns01.example.invalid ns1 # Added by Google\n"
+            "---\n> 192.0.2.3 dns01.example.invalid ns1 # Added by Google - Hostname\n",
             # Combined reorder of the two Google-managed entries.
-            "8,9c8,9\n< 192.0.2.3 ns1.example.invalid ns1 # Added by Google\n"
+            "8,9c8,9\n< 192.0.2.3 dns01.example.invalid ns1 # Added by Google\n"
             "< 169.254.169.254 metadata.google.internal # Added by Google\n"
             "---\n> 169.254.169.254 metadata.google.internal # Added by Google - MDS\n"
-            "> 192.0.2.3 ns1.example.invalid ns1 # Added by Google - Hostname\n",
+            "> 192.0.2.3 dns01.example.invalid ns1 # Added by Google - Hostname\n",
         )
         for sample in samples:
             with self.subTest(sample=sample[:45]):
@@ -111,7 +111,7 @@ class GoogleCloudHostsExceptionsTests(unittest.TestCase):
         changed_ip = samples[1].replace("192.0.2.3", "192.0.2.4", 1)
         self.assertNotRegex(changed_ip, pattern)
         self.assertNotRegex(
-            samples[1].replace("ns1.example.invalid", "attacker.example.test", 1),
+            samples[1].replace("dns01.example.invalid", "attacker.example.test", 1),
             pattern,
         )
         self.assertNotRegex(
@@ -123,7 +123,7 @@ class GoogleCloudHostsExceptionsTests(unittest.TestCase):
             pattern,
         )
         self.assertNotRegex(
-            "9a9\n> 192.0.2.3 ns1.example.invalid ns1 # Added by Google - Hostname\n",
+            "9a9\n> 192.0.2.3 dns01.example.invalid ns1 # Added by Google - Hostname\n",
             pattern,
         )
 
@@ -213,16 +213,16 @@ class ZimbraSelfSshExceptionTests(unittest.TestCase):
         cls.root = load_rules(AUTH_FILE)
         cls.rules = {rule.get("id"): rule for rule in cls.root.iter("rule")}
 
-    def test_exception_is_specific_to_zimbra_self_connection(self):
+    def test_exception_is_specific_to_mail_jhg_self_connection(self):
         rule = self.rules["20011"]
         self.assertEqual(rule.get("level"), "3")
         self.assertEqual(rule.findtext("if_sid"), "10001")
-        self.assertEqual(rule.findtext("hostname"), r"^mail\.example\.invalid$")
+        self.assertEqual(rule.findtext("hostname"), r"^mail\.CLIENTE_05\.cl$")
         self.assertEqual(rule.findtext("srcip"), "192.0.2.19")
         self.assertEqual(rule.findtext("user"), "^zimbra$")
         pattern = re.compile(rule.findtext("match") or "")
         sample = (
-            "Nov 04 14:52:02 mail.example.invalid sshd-session[4177284]: "
+            "Nov 04 14:52:02 mail01.example.invalid sshd-session[4177284]: "
             "Accepted publickey for zimbra from 192.0.2.19 port 54266 ssh2: "
             "RSA SHA256:WtdjbD7wvLYXTNAvw7ESM2xSDPpxhttFJhWNkqReWt0"
         )
