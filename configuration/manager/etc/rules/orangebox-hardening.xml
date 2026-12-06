@@ -621,7 +621,7 @@
     -->
     <rule id="20069" level="0">
         <if_sid>10034</if_sid>
-        <hostname type="pcre2">^webserver\.example\.invalid$</hostname>
+        <hostname type="pcre2">^webserver\.webserver\.com$</hostname>
         <field name="mode">whodata</field>
         <field name="file">^/etc/systemd/system/bitninja\.service$</field>
         <field name="process_name">^/usr/bin/dpkg$</field>
@@ -643,7 +643,7 @@
 <group name="orangebox,hardening,fim,whitelist,dpkg,systemd,">
     <rule id="20070" level="3">
         <if_sid>10044</if_sid>
-        <hostname type="pcre2">^webserver\.example\.invalid$</hostname>
+        <hostname type="pcre2">^webserver\.webserver\.com$</hostname>
         <field name="mode">whodata</field>
         <field name="file" type="pcre2">^/etc/systemd/system/initialize_(?:socialbee|xovi)_plugin\.(?:service|timer)\.dpkg-new$</field>
         <field name="process_name">^/usr/bin/dpkg$</field>
@@ -665,7 +665,7 @@
 <group name="orangebox,hardening,fim,whitelist,cron,dpkg,">
     <rule id="20071" level="3">
         <if_sid>10045</if_sid>
-        <hostname type="pcre2">^cpanel\.example\.invalid$</hostname>
+        <hostname type="pcre2">^w-up\.cprapid\.com$</hostname>
         <field name="mode">whodata</field>
         <field name="file" type="pcre2">^/etc/cron\.d/wp-toolkit-update\.dpkg-new$</field>
         <field name="process_name">^/usr/bin/dpkg$</field>
