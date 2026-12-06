@@ -31,6 +31,32 @@ Antes de desplegar a todos los servidores de correo:
 
 Si un formato real de Dovecot o Exim no entrega correctamente `srcip`, se debe corregir primero la extracción antes de automatizar contención.
 
+
+## 10711 — Posible password spraying SMTP
+
+La regla `10711` detecta cuatro cuentas SASL diferentes fallidas desde una misma IP dentro de 600 segundos. Se basa en la regla nativa Postfix `3332`, que detecta cada fallo individual, y exige simultáneamente:
+
+- misma IP de origen (`same_srcip`);
+- cuenta distinta en cada evento (`different_user`);
+- cuenta SASL decodificada y no vacía (`user`);
+- correlación global entre agentes del mismo Manager (`global_frequency`).
+
+El sibling decoder `configuration/manager/etc/decoders/orangebox-mail.xml` extrae `sasl_username` al campo estático `user`, sin reemplazar el decoder nativo `postfix`. Esto permite que los eventos LOGIN y PLAIN de una misma cuenta no se consideren cuentas distintas.
+
+La regla mantiene nivel 13 y queda fuera de Active Response deliberadamente. Una misma IP puede representar un NAT, una oficina o una conexión compartida; el patrón requiere investigación antes de bloquear. El evento llega al flujo habitual de notificaciones y revisión, mientras que la regla existente `10700` conserva el bloqueo por la detección nativa `3357`.
+
+La detección identifica un patrón compatible con password spraying; el log no permite demostrar que se haya utilizado una única contraseña común. La alerta muestra la IP y la cuenta del evento que completa el umbral, no una lista consolidada de todas las cuentas observadas.
+
+### Validación con wazuh-logtest
+
+1. Confirmar que Phase 2 muestra `srcip` y `user` en cada fallo SASL.
+2. Enviar cuatro fallos para cuatro cuentas distintas desde la misma IP, dentro de diez minutos.
+3. Confirmar que el cuarto evento activa `10711`.
+4. Repetir LOGIN/PLAIN contra una sola cuenta e intercalar intentos repetidos: no deben contarse como cuentas distintas.
+5. Confirmar que la misma IP contra cuatro cuentas en agentes distintos del mismo Manager también correlaciona.
+
+El cambio no modifica las fuentes `localfile`, el perfil compartido Zimbra/Carbonio ni la política Active Response existente.
+
 ## Anomalía IDN de SpamAssassin (regla 20056)
 
 La regla nativa `40106` detecta una secuencia extensa de arrobas y la etiqueta como posible desbordamiento de búfer en yppasswd. Cuando el evento proviene de `spamd` y contiene el error `idn_to_ascii: conversion to ACE failed`, la regla `20056` rebaja el nivel a 5 porque el log acredita un fallo de conversión del nombre IDN, no un desbordamiento confirmado.
