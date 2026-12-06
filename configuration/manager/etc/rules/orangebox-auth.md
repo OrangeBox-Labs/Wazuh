@@ -63,7 +63,7 @@ Accepted publickey for root from 127.0.0.1
 
 No modifica `10001` ni afecta logins exitosos desde otras IP, otros usuarios o otros métodos de autenticación.
 
-La excepción `20011` conserva en nivel 3 el SSH automatizado de `zimbra` desde `192.0.2.19` hacia el propio agente `mail.example.invalid`. Exige el mensaje `Accepted publickey` y el usuario exactos. El evento sigue en Wazuh, pero no alcanza el umbral 12 de correo; no autoriza otras IP, usuarios ni accesos externos.
+La excepción `20011` conserva en nivel 3 el SSH automatizado de `zimbra` desde `192.0.2.19` hacia el propio agente `mail01.example.invalid`. Exige el mensaje `Accepted publickey` y el usuario exactos. El evento sigue en Wazuh, pero no alcanza el umbral 12 de correo; no autoriza otras IP, usuarios ni accesos externos.
 
 La excepción `20008` se mantiene para el mensaje auxiliar `Accepted key ... found at ...`, que no representa una sesión autenticada completa.
 
@@ -126,7 +126,7 @@ Ejemplo:
 
 ```text
 srv27:cpanel
-cpanel01.example.invalid:cpanel
+server27.example.invalid:cpanel
 ```
 
 `20031` contiene comandos directos conocidos de WP Toolkit/cPanel.
@@ -163,10 +163,10 @@ Los árboles reconocidos son:
 Hosts actualmente registrados en la CDB:
 
 ```text
-zimbra01.example.invalid:zimbra
-zimbra02.example.invalid:zimbra
-zimbra03.example.invalid:zimbra
-zimbra04.example.invalid:zimbra
+mail03.example.invalid:zimbra
+mail04.example.invalid:zimbra
+mail02.example.invalid:zimbra
+mail05.example.invalid:zimbra
 ```
 
 ### 110100 — Comandos Zimbra/Carbonio autorizados
@@ -182,7 +182,7 @@ No se autoriza todo `/opt/zimbra` ni todo `/opt/zextras`.
 
 ### Por qué no usamos UID como whitelist de Zimbra
 
-Los eventos reales mostraron que una sesión puede aparecer con identidades como `zimbra(uid=995)` y `soporte(uid=995)`.
+Los eventos reales mostraron que una sesión puede aparecer con identidades como `zimbra(uid=995)` y `operator(uid=995)`.
 
 El perfil identifica al endpoint y el comando identifica la operación. Esto es más robusto que confiar solo en UID o nombre de usuario.
 
@@ -196,9 +196,9 @@ Para agregar otro BackupPC estático, agregar una línea `<IP>:` a la CDB estát
 
 Ambas excepciones producen `level 0` y no alteran la alerta base `10001`.
 
-### SFTP sftp-service
+### SFTP certcoopeuch
 
-`20004` valida el usuario `sftp-service` y consulta las IP de origen en `etc/lists/orangebox-sftp-authorized`.
+`20004` valida el usuario `certcoopeuch` y consulta las IP de origen en `etc/lists/orangebox-sftp-certcoopeuch`.
 
 Para agregar otro origen autorizado, agregar una nueva línea `<IP>:` a la CDB y reiniciar el Manager. No se crea una regla adicional por cada IP.
 
@@ -262,7 +262,7 @@ Cada nuevo wrapper debe probarse también con una variante que agregue `;`, `&&`
 - CDB `etc/lists/orangebox-agent-profiles`;
 - CDB `etc/lists/orangebox-backuppc-static`;
 - CDB `etc/lists/orangebox-backuppc-dynamic`;
-- CDB `etc/lists/orangebox-sftp-authorized`;
+- CDB `etc/lists/orangebox-sftp-certcoopeuch`;
 - CDB `etc/lists/orangebox-web-auth-proxies`;
 - CDB `etc/lists/orangebox-web-discovery-proxies`;
 - entrada de las CDB declarada en `manager/ossec.conf`;
