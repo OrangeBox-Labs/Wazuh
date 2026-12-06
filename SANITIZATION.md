@@ -1,102 +1,66 @@
-# Sanitización para publicación
+# Sanitización de la distribución pública
 
-Este repositorio deriva de una implementación real de Wazuh. La versión pública conserva la lógica técnica, pero reemplaza valores específicos de infraestructura.
+Este repositorio contiene una distribución **sanitizada** de configuraciones y herramientas de OrangeBox para Wazuh. No es un mirror Git de una instalación productiva ni representa la topología de ningún cliente.
 
-## Placeholders
+La implementación operativa completa se mantiene de forma privada. El contenido publicado conserva lógica reutilizable y reemplaza datos privados por ejemplos documentales. Un archivo público puede diferir intencionalmente de su equivalente privado cuando la versión pública usa placeholders o valores configurables más seguros.
 
-| Valor | Representa | Reemplazar por |
-|---|---|---|
-| `IP_DE_WAZUH` | Wazuh Manager | IP o nombre del Manager |
-| `IP_DE_INDEXER` | Wazuh Indexer | IP o nombre del Indexer |
-| `IP_DE_PROXY` | Reverse proxy | IP del proxy que recibe conexiones externas y las reenvía al backend |
-| `IP_DE_MONITOREO` | Servidor de monitoreo (ej. Zabbix Server) | IP del sistema de monitoreo |
-| `IP_DE_ZABBIX_PROXY` | Zabbix Proxy | IP del Zabbix Proxy correspondiente |
-| `IP_DE_BACKEND` | Servidor backend | IP del servicio protegido |
-| `IP_DE_AGENTE` | Host monitorizado | IP del servidor con Wazuh Agent |
-| `IP_DE_SERVIDOR` | Servidor genérico | IP correspondiente al entorno |
-| `TU_HOSTNAME` | Nombre DNS de un host | FQDN del entorno |
-| `TU_DOMINIO` | Dominio de la organización | Dominio real |
-| `TU_EMAIL` | Correo de ejemplo | Dirección de correo real |
+## Valores de ejemplo
 
-## Separación de roles de infraestructura
+| Tipo | Valor de documentación |
+|---|---|
+| IPv4 | Rangos TEST-NET de RFC 5737: `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24` |
+| Hostname/FQDN | `host01.example.invalid`, `server.example.invalid` |
+| Dominio | `example.com`, `example.net`, `example.org` |
+| Correo | `user@example.com`, `user@example.test` |
+| Grupo | `CLIENTE_01`, `CLIENTE_02` |
+| Usuario | `service-user`, `operator` |
 
-Los placeholders representan roles distintos y no deben intercambiarse. `IP_DE_WAZUH` identifica exclusivamente al Wazuh Manager; `IP_DE_INDEXER` al Wazuh Indexer; `IP_DE_PROXY` a un reverse proxy; `IP_DE_BACKEND` al backend protegido; `IP_DE_MONITOREO` al servidor de monitoreo; y `IP_DE_ZABBIX_PROXY` a un Zabbix Proxy.
+No sustituyas una IP privada por cualquier dirección pública de Internet. Usa TEST-NET. No copies valores reales desde logs, alertas, documentación, capturas o configuraciones de clientes.
 
-Una etiqueta debe conservar el significado del valor que reemplaza. No se debe usar `IP_DE_PROXY` para representar al Wazuh Manager, al Indexer, a Zabbix ni a un servidor genérico.
+`127.0.0.1`, `0.0.0.0` y `169.254.169.254` pueden aparecer cuando son necesarios para explicar comportamiento de loopback, binding o metadatos cloud; su presencia debe tener justificación técnica.
 
-## Por qué existen IP_DE_PROXY e IP_DE_BACKEND
+## Datos que no deben aparecer en Git público
 
-Cuando un servicio está publicado detrás de un reverse proxy, el backend puede registrar la dirección del proxy como origen de la conexión. Las reglas de autenticación, abuso y respuesta deben considerar esa topología para no interpretar automáticamente la IP del proxy como el atacante.
+- IPs privadas o públicas de infraestructura, proxies, agentes, servidores y clientes;
+- hostnames, dominios internos, nombres de VM/tenants, rutas de clientes o usuarios;
+- correos reales, nombres personales, grupos e identificadores de agente;
+- listas CDB operativas de proxies, SFTP, allowlists, inventarios o IOC privadas;
+- contraseñas, tokens, API keys, Auth-Keys, certificados, claves privadas, cookies o URLs firmadas;
+- logs, alertas, fixtures reales, capturas, reportes, SQLite/JSONL, caches, exports y volcados;
+- RPMs privados, builds candidatos y artefactos internos no aprobados.
 
-`IP_DE_PROXY` representa la dirección del componente que recibe la conexión externa y la reenvía al backend.
+Una IP, hash o nombre de host puede identificar actividad o infraestructura aunque no sea una credencial.
 
-`IP_DE_BACKEND` representa el servidor que recibe finalmente la conexión.
+## Mantener plantillas, no copiar inventarios
 
-Estas excepciones deben adaptarse a la arquitectura real y no deben copiarse sin revisión.
+Al sincronizar lógica desde la fuente privada:
 
-## Valores múltiples y excepciones
+- conserva las CDB públicas genéricas como `orangebox-sftp-authorized`, `orangebox-web-auth-proxies`, `orangebox-web-discovery-proxies`, `orangebox-zimbra-agents` y las listas BackupPC de ejemplo;
+- conserva `orangebox-reports-example` como schedule genérico; nunca publiques cron individuales de clientes;
+- no sustituyas datos TEST-NET o `example.invalid` por valores privados;
+- parametriza hostnames (por ejemplo, `BACKUPPC_HOSTNAME`) en vez de fijar un destino real en el script;
+- no publiques el RPM OPT privado ni builds candidatos solo porque el builder esté versionado.
 
-Cuando la implementación privada contiene varias IPs con la misma función, la versión pública no debe duplicar la misma etiqueta de placeholder en varias reglas. En su lugar, la excepción se consolida en una CDB y la regla consulta esa lista.
+Una CDB con valores de ejemplo no representa una lista autorizada real. Reemplázala localmente y valida la semántica de cada regla antes de habilitar Active Response.
 
-Ejemplo:
+## Revisión previa a cada publicación
 
-```text
-etc/lists/orangebox-backuppc-static y etc/lists/orangebox-backuppc-dynamic
-```
+1. Comparar los dos árboles y clasificar cada diferencia como código genérico, configuración parametrizable, dato privado o artefacto excluido.
+2. Buscar IPs, dominios, emails, hostnames, grupos, IDs, rutas, nombres de usuario y clientes en código, comentarios, pruebas y documentación.
+3. Buscar credenciales, tokens, claves privadas, certificados, URL firmadas y valores de autenticación.
+4. Comprobar las referencias de los archivos nuevos y los nombres de las CDB, rutas, funciones y grupos que se hayan renombrado.
+5. Mantener o mejorar los ejemplos públicos existentes cuando sean más seguros que la fuente privada.
+6. Ejecutar la CI pública (Python, Bash, XML y pruebas); complementar reglas/CDB con `wazuh-analysisd -t` y `wazuh-logtest` en una instalación compatible.
+7. Revisar el árbol público completo después de los cambios.
 
-Las CDB públicas `orangebox-backuppc-static` y `orangebox-backuppc-dynamic` contienen únicamente direcciones de documentación (rangos TEST-NET). En una implementación real se reemplaza por una entrada por cada servidor autorizado.
+Los commits se hacen explícitamente sobre `main` en el repositorio público. No se fusiona ni copia el historial Git privado; se publican únicamente archivos/blobs revisados y sanitizados.
 
-Esta estrategia evita que la sanitización convierta varios servidores reales en reglas idénticas con el mismo placeholder y deja claro cómo ampliar la configuración sin duplicar SIDs.
+## Si se detecta una exposición
 
-Para una IP adicional de una excepción ya existente, agregue la IP a la CDB correspondiente y reinicie el Manager. No cree otra regla solo por la nueva IP.
+Eliminar un archivo en un commit nuevo no elimina su contenido del historial. Revoca/rota credenciales expuestas, investiga su posible uso y evalúa un procedimiento separado para sanear el historial. Considera que forks, clones y caches pueden conservar versiones anteriores.
 
-Si una nueva condición requiere realmente una regla adicional, utilice un ID libre del rango OrangeBox correspondiente y verifique que no exista en ningún otro archivo del ruleset.
+## Límites
 
-## Grupos de clientes
+El repositorio público es una **referencia técnica**, no un paquete listo para instalar sin adaptación. La organización que lo utilice debe reemplazar valores de ejemplo, revisar permisos, CDB, destinatarios, exclusiones y Active Response, probar en laboratorio y verificar el resultado en sus propios Agents/Manager.
 
-Los grupos específicos de la implementación privada también se anonimizaron en la versión pública. Valores como `CLIENTE_01`, `CLIENTE_02` y `CLIENTE_03` son identificadores genéricos y deben reemplazarse por los grupos que utilice cada organización.
-
-## Archivos excluidos de la réplica pública
-
-No sincronizar automáticamente todo el árbol privado. Algunos archivos son específicos de clientes o sirven solo para pruebas:
-
-- Cron individuales de reportes por cliente bajo `configuration/manager/etc/cron.d/`. En público se mantiene únicamente el ejemplo genérico.
-- Listas CDB de clientes o proveedores con IPs autorizadas, como `orangebox-sftp-client-specific`. Esta versión pública conserva únicamente la CDB genérica `orangebox-sftp-authorized` y datos de documentación.
-- Reportes temporales/de prueba, como `configuration/manager/reports/reporte-test.py`.
-- Artículos y capturas de pruebas que contengan nombres de hosts, dominios, alertas o detalles operacionales de clientes.
-- Archivos de estado, caches, logs, volcados, datos exportados o artefactos generados en producción.
-
-Antes de publicar una nueva ruta, comprobar sus referencias desde los scripts, la configuración y la documentación. La ausencia de credenciales no significa que los datos operacionales sean aptos para publicación.
-
-## Regla de publicación
-
-Nunca agregue al repositorio público:
-
-- direcciones IP reales de clientes o infraestructura privada;
-- credenciales, contraseñas, tokens o API keys;
-- certificados o claves privadas;
-- destinatarios reales de alertas;
-- nombres internos de servidores;
-- información de clientes;
-- logs de producción.
-
-El repositorio privado **Wazuh-OrangeBox** permanece como fuente de la implementación real. Este repositorio público es su versión sanitizada.
-
-
-## CDB de agentes BitNinja
-
-La versión pública incluye la lista genérica orangebox-bitninja-agents para limitar la excepción Who-Data/dpkg 20069. Su entrada example.invalid es solo documentación y debe reemplazarse localmente. Nunca copie al repositorio público el contenido real de esta CDB ni un inventario de hostnames.
-
-## Checklist previo a cada publicación
-
-Antes de sincronizar cambios desde el repositorio privado:
-
-1. Comparar ambos árboles y clasificar cada diferencia como código genérico, configuración parametrizable, dato operacional o artefacto de producción.
-2. Revisar IPs públicas y privadas, dominios/FQDN, correos, nombres de grupos/clientes, IDs de agentes, rutas con nombres propios y datos de inventario.
-3. Buscar credenciales, tokens, claves privadas, certificados, URLs firmadas y valores de autenticación tanto en archivos como en ejemplos, fixtures y documentación.
-4. Mantener la configuración pública existente cuando contenga placeholders o listas genéricas que sustituyen valores reales; no sobrescribirla con la copia privada.
-5. Excluir cron y reportes por cliente, CDB operacionales, logs, capturas de alertas reales, bases de datos, exportaciones, paquetes candidatos no aprobados y pruebas que contengan datos identificables.
-6. Revisar referencias de los archivos nuevos para detectar dependencias a nombres o rutas excluidos.
-7. Ejecutar los tests y validaciones XML/Bash/Python del repositorio público. Para cambios de reglas/CDB, complementar con wazuh-analysisd -t y pruebas positivas/negativas con wazuh-logtest en una instalación compatible.
-
-Una búsqueda automática ayuda, pero no sustituye la revisión contextual. No se deben publicar commits del repositorio privado como un mirror Git ni fusionar su historial: se publican blobs sanitizados y cambios explícitos sobre la rama pública main. Si una credencial real se hubiera publicado previamente, eliminar el archivo en un commit nuevo no invalida la exposición histórica; el secreto debe revocarse/rotarse y, si corresponde, sanearse el historial con un procedimiento separado.
+La automatización CI valida el contenido; no despliega a producción ni certifica que un entorno externo esté configurado de forma segura.
