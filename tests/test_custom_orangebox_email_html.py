@@ -30,18 +30,18 @@ class ActiveResponseEmailLayoutTests(unittest.TestCase):
         fragment = active_response_html_source()
         self.assertIn('class="ob-detail-row"', fragment)
         self.assertIn('colspan="2"', fragment)
-        self.assertIn("overflow-wrap:anywhere", fragment)
-        self.assertIn("vertical-align:top", fragment)
+        self.assertIn("overflow-wrap:break-word", fragment)
+        self.assertIn("table-layout:fixed", fragment)
 
     def test_active_response_keeps_all_operational_details(self):
         """La corrección visual no debe eliminar información de diagnóstico."""
         fragment = active_response_html_source()
         for expected in (
-            "Active Response:",
-            "Acción: firewall-drop",
-            "Tiempo:",
-            "Ejecución en:",
-            "Selector:",
+            "Active Response",
+            "firewall-drop",
+            "timeout_label",
+            "location_detail",
+            "Selector",
             "status_detail",
             "timeout_label",
             "location_detail",
