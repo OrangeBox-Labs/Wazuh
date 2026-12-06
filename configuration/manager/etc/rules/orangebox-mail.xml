@@ -22,6 +22,29 @@
         <group>authentication_failed,brute_force,mail,attack,orangebox_mail,</group>
     </rule>
 
+    <!--
+        Password spraying SMTP:
+        - 3332 identifica un fallo individual de autenticacion SASL.
+        - El sibling decoder postfix agrega sasl_username en el campo estatico user.
+        - Cuatro cuentas distintas desde la misma IP en 600 segundos.
+        - global_frequency permite correlacionar agentes de correo diferentes
+          dentro de este Manager.
+        - No se asocia Active Response: una IP compartida/NAT puede representar
+          usuarios legitimos y requiere revision antes de bloquear.
+    -->
+    <rule id="10711" level="13" frequency="4" timeframe="600">
+        <if_matched_sid>3332</if_matched_sid>
+        <same_srcip />
+        <different_user />
+        <user type="pcre2">^\S+$</user>
+        <global_frequency />
+        <description>ALERTA: POSIBLE PASSWORD SPRAYING SMTP. La IP $(srcip) fallo autenticacion SASL contra multiples cuentas; cuenta del ultimo evento: $(user).</description>
+        <mitre>
+            <id>T1110.003</id>
+        </mitre>
+        <group>authentication_failed,brute_force,password_spraying,mail,attack,orangebox_mail,orangebox_review,</group>
+    </rule>
+
     <!-- Exim/Dovecot: Wazuh nativo 87507 ya correlaciona multiples fallos. -->
     <rule id="10701" level="13">
         <if_sid>87507</if_sid>
