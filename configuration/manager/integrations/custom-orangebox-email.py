@@ -2635,7 +2635,7 @@ def _is_expected_cpanel_nftables_smtp_restrictions_update(alert_json):
     )
 
 
-def _is_expected_wup_guest_agent_authorized_keys_sync(alert_json):
+def _is_expected_cpanel_guest_authorized_keys_sync(alert_json):
     """Suprime solo la sincronizacion de claves SSH de Google Guest Agent en cpanel01.
 
     La alerta FIM se conserva. La excepcion se limita al usuario operator, a su
@@ -2701,7 +2701,7 @@ def _is_expected_wup_guest_agent_authorized_keys_sync(alert_json):
     )
 
 
-def _wup_allowed_read_path(path):
+def _cpanel_guest_allowed_read_path(path):
     """Permite solo arboles de configuracion y logs revisados en cpanel01."""
     if not isinstance(path, str) or not path.startswith("/"):
         return False
@@ -2721,12 +2721,12 @@ def _wup_allowed_read_path(path):
         "/etc/apache2/logs/",
         "/etc/nginx/",
         "/var/cpanel/templates/",
-        "/home/wupcl/public_html/",
+        "/home/operator/public_html/",
     )
     return path in allowed_exact or path.startswith(allowed_prefixes)
 
 
-def _wup_classify_allowed_sudo_command(command):
+def _cpanel_guest_classify_allowed_sudo_command(command):
     """Devuelve la clase de una operacion conocida; None mantiene el correo."""
     if not isinstance(command, str):
         return None
@@ -2788,7 +2788,7 @@ def _wup_classify_allowed_sudo_command(command):
             return None
 
         paths = argv[index + 1:]
-        if paths and all(_wup_allowed_read_path(item) for item in paths):
+        if paths and all(_cpanel_guest_allowed_read_path(item) for item in paths):
             return "read-only grep in approved Apache/Nginx/cPanel paths"
         return None
 
@@ -2850,7 +2850,7 @@ def _wup_classify_allowed_sudo_command(command):
     return None
 
 
-def _get_expected_wup_support_sudo_operation(alert_json):
+def _get_expected_cpanel_guest_sudo_operation(alert_json):
     """Identifica solo comandos allowlisted de operator en la VM cpanel01."""
     if not isinstance(alert_json, dict):
         return None
@@ -2881,10 +2881,10 @@ def _get_expected_wup_support_sudo_operation(alert_json):
     if not sudo_match:
         return None
 
-    return _wup_classify_allowed_sudo_command(sudo_match.group("command"))
+    return _cpanel_guest_classify_allowed_sudo_command(sudo_match.group("command"))
 
 
-def _log_expected_wup_sudo_and_exit(alert_json, operation):
+def _log_expected_cpanel_guest_sudo_and_exit(alert_json, operation):
     """Audita la supresion del correo para una operacion aprobada de operator."""
     agent = alert_json.get("agent", {})
     rule = alert_json.get("rule", {})
@@ -3314,7 +3314,7 @@ def extract_agent_groups(alert_json):
     return get_agent_groups_from_manager(agent.get("id", ""))
 
 
-def _is_cloudlatam_managed_agent(alert_json):
+def _is_managed_cpanel_dns_agent(alert_json):
     """True solo para agentes miembros de los grupos funcionales cpanel o DNS.
 
     extract_agent_groups usa agent.groups cuando viene en la alerta y consulta
@@ -4233,11 +4233,11 @@ if _is_expected_sshd_pam_lock_cleanup(alert_json):
 
 # Las restantes excepciones FIM operacionales siguen limitadas a agentes
 # administrados por CLIENTE_03 (grupos efectivos cpanel o DNS).
-_cloudlatam_fim_exception_scope = (
+_managed_cpanel_dns_fim_scope = (
     rule_id in {"10034", "10035", "10036", "10037", "10043", "10044", "10045"}
-    and _is_cloudlatam_managed_agent(alert_json)
+    and _is_managed_cpanel_dns_agent(alert_json)
 )
-if _cloudlatam_fim_exception_scope:
+if _managed_cpanel_dns_fim_scope:
     # Insercion aislada de la identidad Google Hostname del propio agente.
     if _is_expected_google_hosts_hostname_addition(alert_json):
         _log_expected_fim_and_exit(alert_json, "expected Google Cloud hostname entry added by root sed")
@@ -4289,14 +4289,14 @@ if _cloudlatam_fim_exception_scope:
 # y comandos de operator enumerados abajo. Alertas y telemetria siguen en Wazuh.
 # No se filtran exitos de SSH (10001), cambios de claves por otros procesos
 # ni operaciones sudo fuera de la allowlist.
-if _is_expected_wup_guest_agent_authorized_keys_sync(alert_json):
+if _is_expected_cpanel_guest_authorized_keys_sync(alert_json):
     _log_expected_fim_and_exit(alert_json, "expected Google Guest Agent authorized_keys sync on cpanel01.example.invalid")
 
-_wup_sudo_operation = _get_expected_wup_support_sudo_operation(alert_json)
-if _wup_sudo_operation:
-    _log_expected_wup_sudo_and_exit(alert_json, _wup_sudo_operation)
+_cpanel_guest_sudo_operation = _get_expected_cpanel_guest_sudo_operation(alert_json)
+if _cpanel_guest_sudo_operation:
+    _log_expected_cpanel_guest_sudo_and_exit(alert_json, _cpanel_guest_sudo_operation)
 
-if _cloudlatam_fim_exception_scope:
+if _managed_cpanel_dns_fim_scope:
     # Excepciones adicionales para tareas automatizadas de cPanel.
     # Todas afectan solamente el correo; Wazuh conserva los eventos FIM originales.
     if _is_expected_cpanel_analytics_cron_churn(alert_json):
