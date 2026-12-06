@@ -19,15 +19,47 @@ from orangebox_active_response import (
 )
 
 import re
+import shlex
 
+
+# ============================================================================
+# EXCEPCIONES DE CORREO / SUPRESIONES OPERACIONALES (FAIL-OPEN)
+# ============================================================================
+#
+# Este segmento contiene filtros de notificacion deliberadamente ubicados en
+# la integracion de correo, no en las reglas de deteccion. Las excepciones
+# solo evitan el email: nunca borran ni rebajan la alerta original de Wazuh.
+#
+# Motivo: las excepciones equivalentes probadas en reglas Wazuh no se
+# comportaron de forma fiable en estos casos (las alertas siguieron llegando
+# y provocaron tormentas de correo). La integracion recibe el JSON ya
+# generado y puede validar conjuntamente agente, regla, ruta, evento y
+# atribucion Who-Data antes de decidir si entrega el mensaje. Si falta un dato
+# o no coincide exactamente, opera fail-open y deja pasar el correo.
+#
+# Mantener cada excepcion acotada y documentada. No crear exclusiones globales
+# por proceso, ruta o regla completa. Los filtros Google globales se limitan
+# a combinaciones exactas de regla, ruta, modo y evidencia FIM verificable:
+# 10036 para /etc/hosts y 10032 para /etc/sudoers.d/google_sudoers.
+# ============================================================================
 
 def _is_expected_google_hosts_rewrite(alert_json):
-    """Identifica una reescritura GCP idempotente; solo suprime este correo.
+    """Reconoce churn de entradas /etc/hosts administradas por Google Cloud.
 
-    Se exige regla 10036, /etc/hosts y un diff completo con una única
-    eliminación/adición de la misma entrada administrada por Google.
-    En Who-Data también se valida root, UID efectivo 0 y el ejecutable.
-    Cualquier dato incompleto o transformación distinta opera fail-open.
+    Solo controla correo para la regla 10036 y la ruta exacta /etc/hosts.
+    Acepta reescrituras semanticas de entradas MDS/Hostname, entradas
+    dinamicas Google Hostname agregadas o retiradas en una sola linea y la
+    variante historica Who-Data sin diff.
+
+    Para una unica alta/baja de una entrada Google Hostname no fija IP,
+    FQDN, alias, hostname, agent.ip, hashes ni longitudes de tokens. En
+    Who-Data exige usuario efectivo root, sin fijar proceso, padre, PID/PPID
+    ni cwd. En scheduled/realtime admite eventos sin auditoria.
+
+    Cualquier cambio adicional en el mismo diff, archivo distinto, marcador
+    que no sea Google Hostname, usuario no root en Who-Data o evento que no
+    sea modified opera fail-open. La alerta original permanece en Wazuh;
+    esta funcion solo controla el correo.
     """
     if not isinstance(alert_json, dict):
         return False
@@ -40,15 +72,185 @@ def _is_expected_google_hosts_rewrite(alert_json):
     if not isinstance(syscheck, dict) or syscheck.get("path") != "/etc/hosts":
         return False
 
-    diff = syscheck.get("diff")
-    if not isinstance(diff, str) or not diff:
+    event = str(syscheck.get("event", "")).strip().lower()
+    if event and event != "modified":
         return False
+
+    mode = str(syscheck.get("mode", "")).lower()
+    if mode not in ("whodata", "scheduled", "realtime"):
+        return False
+    diff = syscheck.get("diff")
+
+    # Algunos eventos Whodata de esta reescritura llegan sin diff, aunque
+    # Wazuh sí entrega la identidad del proceso y su padre. Aceptamos solo
+    # la cadena exacta observada: root (UID 0) -> /usr/bin/bash -> /usr/bin/sed,
+    # ejecutada desde / y con UID efectivo 0.
+    if not isinstance(diff, str) or not diff.strip():
+        if mode != "whodata":
+            return False
+
+        audit = syscheck.get("audit", {})
+        if not isinstance(audit, dict):
+            return False
+
+        user = audit.get("user", {})
+        process = audit.get("process", {})
+        effective_user = audit.get("effective_user", {})
+        if not all(isinstance(item, dict) for item in (user, process, effective_user)):
+            return False
+
+        # En algunos eventos Whodata el agente entrega el PPID, pero no
+        # resuelve parent_name y el correo lo presenta como N/A. Aceptamos
+        # ese caso solo con PID/PPID numericos; si el nombre esta disponible,
+        # debe ser bash. Un padre identificado distinto sigue siendo fail-open.
+        parent_name = str(process.get("parent_name") or "").strip()
+        parent_pid = process.get("ppid")
+        process_pid = process.get("id")
+        parent_pid_valid = str(parent_pid or "").isdigit() and int(parent_pid) > 0
+        process_pid_valid = str(process_pid or "").isdigit() and int(process_pid) > 0
+        parent_matches = (
+            parent_name == "/usr/bin/bash"
+            or (
+                parent_name.upper() in ("", "N/A", "UNKNOWN")
+                and parent_pid_valid
+            )
+        )
+
+        return (
+            user.get("name") == "root"
+            and str(user.get("id", "")) == "0"
+            and str(effective_user.get("id", "")) == "0"
+            and process.get("name") == "/usr/bin/sed"
+            and process_pid_valid
+            and parent_pid_valid
+            and parent_matches
+            and process.get("cwd") == "/"
+        )
+
     diff = diff.rstrip("\r\n")
+
+    # Google Cloud puede agregar o retirar por separado la entrada dinamica
+    # Hostname de /etc/hosts. El marker identifica el artefacto administrado;
+    # no fijamos IP, FQDN, alias, hostname, hashes ni longitud del nombre.
+    # Es una sola linea: cualquier cambio adicional vuelve a fail-open.
+    single_entry_change = re.fullmatch(
+        r"(?:\d+(?:,\d+)?d\d+(?:,\d+)?\n<[ \t]*(?P<deleted>[^\r\n]+)"
+        r"|\d+a\d*\n>[ \t]*(?P<added>[^\r\n]+))",
+        diff,
+    )
+    if single_entry_change:
+        entry_line = (
+            single_entry_change.group("deleted")
+            if single_entry_change.group("deleted") is not None
+            else single_entry_change.group("added")
+        ).strip()
+        ipv4 = (
+            r"(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])"
+            r"(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}"
+        )
+        google_hostname_entry = re.fullmatch(
+            r"(?P<ip>" + ipv4 + r")[ \t]+"
+            r"(?P<hostname>[A-Za-z0-9][A-Za-z0-9.-]*)[ \t]+"
+            r"(?P<aliases>[A-Za-z0-9][A-Za-z0-9._-]*"
+            r"(?:[ \t]+[A-Za-z0-9][A-Za-z0-9._-]*)*)"
+            r"[ \t]+#[ \t]*Added[ \t]+by[ \t]+Google"
+            r"[ \t]*-[ \t]*Hostname\b",
+            entry_line,
+            flags=re.IGNORECASE,
+        )
+        if not google_hostname_entry:
+            return False
+
+        # Who-Data: exigir identidad root, pero no una ruta concreta de sed,
+        # bash, PID/PPID ni cwd. Scheduled/realtime no siempre aportan audit.
+        if mode == "whodata":
+            audit = syscheck.get("audit", {})
+            if not isinstance(audit, dict):
+                return False
+            user = audit.get("user", {})
+            effective_user = audit.get("effective_user", {})
+            if not isinstance(user, dict) or not isinstance(effective_user, dict):
+                return False
+            if (
+                str(user.get("id", "")) != "0"
+                or str(effective_user.get("id", "")) != "0"
+                or str(user.get("name", "")).lower() != "root"
+                or str(effective_user.get("name", "")).lower() != "root"
+            ):
+                return False
+        elif syscheck.get("audit"):
+            # No mezclar un evento programado/realtime con una auditoria parcial.
+            return False
+
+        return True
+
+    # Reescrituras de entradas que conservan su identidad semantica.
+    # Este caso historico acepta el formato d + a con la misma entrada.
+    deletion_match = re.fullmatch(
+        r"(?P<old_line>\d+)d(?P<new_line>\d+)\n"
+        r"<[ \t]*(?P<old>[^\r\n]+)",
+        diff,
+    )
+    if deletion_match:
+        if mode != "whodata":
+            return False
+
+        old_line = deletion_match.group("old").strip()
+        hostname_entry = re.fullmatch(
+            r"(?P<ip>(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])"
+            r"(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})"
+            r"[ \t]+(?P<hostname>[A-Za-z0-9][A-Za-z0-9.-]*)"
+            r"[ \t]+(?P<alias>[A-Za-z0-9][A-Za-z0-9._-]*)"
+            r"[ \t]+# Added by Google - Hostname",
+            old_line,
+        )
+        if not hostname_entry:
+            return False
+
+        agent = alert_json.get("agent", {})
+        if (
+            not isinstance(agent, dict)
+            or str(agent.get("ip", "")).strip() != hostname_entry.group("ip")
+        ):
+            return False
+
+        audit = syscheck.get("audit", {})
+        if not isinstance(audit, dict):
+            return False
+
+        user = audit.get("user", {})
+        process = audit.get("process", {})
+        effective_user = audit.get("effective_user", {})
+        if not all(isinstance(item, dict) for item in (user, process, effective_user)):
+            return False
+
+        process_pid = process.get("id")
+        parent_pid = process.get("ppid")
+        process_pid_valid = str(process_pid or "").isdigit() and int(process_pid) > 0
+        parent_pid_valid = str(parent_pid or "").isdigit() and int(parent_pid) > 0
+
+        parent_name = str(process.get("parent_name") or "").strip()
+        parent_matches = (
+            parent_name == "/usr/bin/bash"
+            or (parent_name.upper() in ("", "N/A", "UNKNOWN") and parent_pid_valid)
+        )
+
+        return (
+            user.get("name") == "root"
+            and str(user.get("id", "")) == "0"
+            and effective_user.get("name") == "root"
+            and str(effective_user.get("id", "")) == "0"
+            and process.get("name") == "/usr/bin/sed"
+            and process_pid_valid
+            and parent_pid_valid
+            and parent_matches
+            and process.get("cwd") == "/"
+        )
 
     match = re.fullmatch(
         r"(?:\d+(?:,\d+)?d\d+(?:,\d+)?)\n"
         r"<[ \t]*(?P<old>[^\r\n]+)\n"
-        r"\d+(?:,\d+)?a\d+(?:,\d+)?\n"
+        r"\d+(?:,\d+)?a(?:\d+(?:,\d+)?)?\n"
         r">[ \t]*(?P<new>[^\r\n]+)",
         diff,
     )
@@ -85,7 +287,69 @@ def _is_expected_google_hosts_rewrite(alert_json):
     if old_identity is None or old_identity != new_identity:
         return False
 
-    mode = str(syscheck.get("mode", "")).lower()
+    # La entrada fija de Google MDS puede ser reordenada por dos cadenas
+    # automatizadas observadas: zabbix_agent2 (UID/EUID 981, systemd como
+    # padre directo) o root -> bash -> sed (UID/EUID 0, PID/PPID validos).
+    # En ambos casos el diff debe ser el reemplazo exacto de la misma entrada
+    # MDS; no se acepta por nombre de agente solamente.
+    if old_identity == ("mds", "169.254.169.254", "metadata.google.internal"):
+        if mode == "whodata":
+            audit = syscheck.get("audit", {})
+            if not isinstance(audit, dict):
+                return False
+            user = audit.get("user", {})
+            process = audit.get("process", {})
+            effective_user = audit.get("effective_user", {})
+            if not all(isinstance(item, dict) for item in (user, process, effective_user)):
+                return False
+
+            process_pid = process.get("id")
+            parent_pid = process.get("ppid")
+            process_pid_valid = str(process_pid or "").isdigit() and int(process_pid) > 0
+            parent_pid_valid = str(parent_pid or "").isdigit() and int(parent_pid) > 0
+
+            zabbix_mds_rewrite = (
+                user.get("name") == "zabbix"
+                and str(user.get("id", "")) == "981"
+                and effective_user.get("name") == "zabbix"
+                and str(effective_user.get("id", "")) == "981"
+                and process.get("name") == "/usr/sbin/zabbix_agent2"
+                and process_pid_valid
+                and str(parent_pid or "") == "1"
+                and process.get("parent_name") == "/usr/lib/systemd/systemd"
+                and process.get("cwd") == "/"
+            )
+
+            # Wazuh puede conservar el PPID pero no resolver el nombre
+            # del padre; el correo lo muestra como N/A (PPID numerico).
+            # Si el nombre esta disponible, debe ser bash. Un padre conocido
+            # y distinto, o un PPID ausente/invalido, sigue siendo fail-open.
+            parent_name = str(process.get("parent_name") or "").strip()
+            root_parent_matches = (
+                parent_name == "/usr/bin/bash"
+                or (
+                    parent_name.upper() in ("", "N/A", "UNKNOWN")
+                    and parent_pid_valid
+                )
+            )
+
+            root_sed_rewrite = (
+                user.get("name") == "root"
+                and str(user.get("id", "")) == "0"
+                and effective_user.get("name") == "root"
+                and str(effective_user.get("id", "")) == "0"
+                and process.get("name") == "/usr/bin/sed"
+                and process_pid_valid
+                and parent_pid_valid
+                and root_parent_matches
+                and process.get("cwd") == "/"
+            )
+
+            return zabbix_mds_rewrite or root_sed_rewrite
+        if mode in ("scheduled", "realtime"):
+            return True
+        return False
+
     if mode in ("scheduled", "realtime"):
         return True
     if mode != "whodata":
@@ -112,53 +376,433 @@ def _is_expected_google_hosts_rewrite(alert_json):
     )
 
 
-def _is_expected_lvestats_enablement_link_deletion(alert_json):
-    """Identifica exclusivamente la baja FIM del enlace de habilitacion lvestats.
 
-    En CloudLinux, lvestats.service es el servicio de estadisticas LVE y
-    multi-user.target.wants/lvestats.service es su enlace de habilitacion
-    dentro del target multi-user. Las operaciones de mantenimiento/paquetes
-    pueden retirar y recrear este enlace.
 
-    La excepcion es deliberadamente estrecha: exige la regla OrangeBox 10044,
-    la ruta exacta, evento deleted y modo scheduled. No excluye el archivo
-    unitario lvestats.service, otros enlaces systemd, modificaciones,
-    eliminaciones detectadas en realtime/whodata ni otras reglas.
+def _is_expected_google_hosts_whitespace_normalization(alert_json):
+    """Reconoce la normalizacion de espacios de las entradas administradas por Google Cloud.
 
-    El evento original permanece en Wazuh (alerts.json e indexer); solo se
-    suprime el correo. Si falta cualquier dato de identificacion, opera
-    fail-open y el correo se envia normalmente.
+    El FIM puede entregar ambas entradas Google (MDS y Hostname) en un unico
+    diff. No se compara el texto literal ni los hashes: se comparan las
+    identidades semanticas de las entradas antes/despues. La excepcion se
+    mantiene limitada a /etc/hosts, regla 10036 y una escritura root/sed
+    cuando el modo es Who-Data.
     """
     if not isinstance(alert_json, dict):
         return False
 
     rule = alert_json.get("rule", {})
+    agent = alert_json.get("agent", {})
     syscheck = alert_json.get("syscheck", {})
-    if not isinstance(rule, dict) or not isinstance(syscheck, dict):
+    if not all(isinstance(item, dict) for item in (rule, agent, syscheck)):
         return False
 
-    return (
-        str(rule.get("id", "")) == "10044"
-        and syscheck.get("path") == (
-            "/etc/systemd/system/multi-user.target.wants/lvestats.service"
+    mode = str(syscheck.get("mode", "")).lower()
+    if (
+        str(rule.get("id", "")) != "10036"
+        or syscheck.get("path") != "/etc/hosts"
+        or str(syscheck.get("event", "")).lower() != "modified"
+        or mode not in ("whodata", "scheduled", "realtime")
+    ):
+        return False
+
+    diff = syscheck.get("diff")
+    if not isinstance(diff, str) or not diff.strip():
+        return False
+
+    lines = diff.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n").split("\n")
+    if not lines or re.fullmatch(r"\d+(?:,\d+)?c\d+(?:,\d+)?", lines[0]) is None:
+        return False
+    if lines.count("---") != 1:
+        return False
+
+    separator = lines.index("---")
+    old_lines = lines[1:separator]
+    new_lines = lines[separator + 1:]
+    if not old_lines or not new_lines or len(old_lines) != len(new_lines):
+        return False
+    if any(not line.startswith("<") for line in old_lines):
+        return False
+    if any(not line.startswith(">") for line in new_lines):
+        return False
+
+    ipv4 = (
+        r"(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])"
+        r"(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}"
+    )
+
+    def google_entry_identity(raw_line):
+        entry = raw_line[1:].strip()
+        if re.fullmatch(
+            r"169\.254\.169\.254[ \t]+metadata\.google\.internal"
+            r"[ \t]+# Added by Google(?:[ \t]*-[ \t]*MDS)?",
+            entry,
+            flags=re.IGNORECASE,
+        ):
+            return ("mds", "169.254.169.254", "metadata.google.internal")
+
+        hostname = re.fullmatch(
+            r"(?P<ip>" + ipv4 + r")[ \t]+"
+            r"(?P<hostname>[A-Za-z0-9][A-Za-z0-9.-]*)[ \t]+"
+            r"(?P<alias>[A-Za-z0-9][A-Za-z0-9._-]*)[ \t]+"
+            r"# Added by Google(?:[ \t]*-[ \t]*Hostname)?",
+            entry,
+            flags=re.IGNORECASE,
         )
-        and str(syscheck.get("event", "")).lower() == "deleted"
-        and str(syscheck.get("mode", "")).lower() == "scheduled"
+        if hostname:
+            return (
+                "hostname",
+                hostname.group("ip"),
+                hostname.group("hostname").lower(),
+                hostname.group("alias").lower(),
+            )
+        return None
+
+    old_entries = [google_entry_identity(line) for line in old_lines]
+    new_entries = [google_entry_identity(line) for line in new_lines]
+    if (
+        any(entry is None for entry in old_entries)
+        or any(entry is None for entry in new_entries)
+        or sorted(old_entries) != sorted(new_entries)
+    ):
+        return False
+
+    # Si se modifica la entrada de hostname, debe seguir correspondiendo
+    # a la IP informada por el agente. La entrada MDS es fija.
+    agent_ip = str(agent.get("ip", "")).strip()
+    hostname_entries = [entry for entry in old_entries if entry[0] == "hostname"]
+    if hostname_entries and any(entry[1] != agent_ip for entry in hostname_entries):
+        return False
+
+    if mode in ("scheduled", "realtime"):
+        return not syscheck.get("audit")
+
+    audit = syscheck.get("audit", {})
+    if not isinstance(audit, dict):
+        return False
+    user = audit.get("user", {})
+    effective_user = audit.get("effective_user", {})
+    process = audit.get("process", {})
+    if not all(isinstance(item, dict) for item in (user, effective_user, process)):
+        return False
+
+    process_pid = process.get("id")
+    return (
+        user.get("name") == "root"
+        and str(user.get("id", "")) == "0"
+        and str(effective_user.get("id", "")) == "0"
+        and process.get("name") == "/usr/bin/sed"
+        and str(process_pid or "").isdigit()
+        and int(process_pid) > 0
+        and process.get("cwd") == "/"
     )
 
 
-def _is_expected_dpkg_bitninja_tempfile_cleanup(alert_json):
-    """Identifica la limpieza de temporales dpkg durante una actualizacion BitNinja.
+def _is_expected_google_hosts_metadata_reorder(alert_json):
+    """Reconoce el intercambio exacto de las dos entradas Google de /etc/hosts.
 
-    Solo suprime correo para la regla 10044 cuando se elimina uno de los dos
-    temporales exactos de bitninja-policier.service (.dpkg-new/.dpkg-tmp),
-    bajo /etc/systemd/system, mediante FIM whodata y con auditoria que confirma
-    root -> /usr/bin/apt-get -> /usr/bin/dpkg.
+    Acepta:
+      - scheduled/realtime sin auditoría; y
+      - whodata únicamente cuando la escritura la reporta el wazuh-syscheckd
+        del propio agente, ejecutado como root y bajo systemd.
 
-    No excluye bitninja-policier.service, otros archivos .dpkg-*, otros
-    ejecutables, otros procesos padre, eventos scheduled/realtime ni cambios
-    de contenido. Ante cualquier dato ausente o distinto, opera fail-open.
-    El evento permanece en Wazuh; solo se suprime el correo.
+    En todos los casos las dos identidades semánticas deben ser idénticas,
+    solo puede cambiar su orden, y la IP de Hostname debe coincidir con
+    agent.ip. La excepción controla exclusivamente el correo.
+    """
+    if not isinstance(alert_json, dict):
+        return False
+
+    rule = alert_json.get("rule", {})
+    agent = alert_json.get("agent", {})
+    syscheck = alert_json.get("syscheck", {})
+    if not all(isinstance(item, dict) for item in (rule, agent, syscheck)):
+        return False
+
+    mode = str(syscheck.get("mode", "")).lower()
+    if (
+        str(rule.get("id", "")) != "10036"
+        or syscheck.get("path") != "/etc/hosts"
+        or str(syscheck.get("event", "")).lower() != "modified"
+        or mode not in ("scheduled", "realtime", "whodata")
+    ):
+        return False
+
+    if mode in ("scheduled", "realtime"):
+        if syscheck.get("audit"):
+            return False
+    else:
+        audit = syscheck.get("audit", {})
+        if not isinstance(audit, dict):
+            return False
+        user = audit.get("user", {})
+        effective_user = audit.get("effective_user", {})
+        process = audit.get("process", {})
+        if not all(isinstance(item, dict) for item in (user, effective_user, process)):
+            return False
+
+        process_name = str(process.get("name", ""))
+        process_roots = {
+            "/opt/ossec/bin/wazuh-syscheckd": "/opt/ossec",
+            "/var/ossec/bin/wazuh-syscheckd": "/var/ossec",
+        }
+        process_pid = process.get("id")
+        parent_pid = process.get("ppid")
+        process_pid_valid = str(process_pid or "").isdigit() and int(process_pid) > 0
+        parent_name = str(process.get("parent_name", ""))
+
+        if not (
+            user.get("name") == "root"
+            and str(user.get("id", "")) == "0"
+            and effective_user.get("name") == "root"
+            and str(effective_user.get("id", "")) == "0"
+            and process_name in process_roots
+            and process_pid_valid
+            and str(parent_pid or "") == "1"
+            and parent_name in ("/usr/lib/systemd/systemd", "/lib/systemd/systemd")
+            and process.get("cwd") == process_roots.get(process_name)
+        ):
+            return False
+
+    diff = syscheck.get("diff")
+    if not isinstance(diff, str):
+        return False
+    lines = diff.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n").split("\n")
+    if (
+        len(lines) != 6
+        or re.fullmatch(r"\d+,\d+c\d+,\d+", lines[0]) is None
+        or lines[3] != "---"
+        or not lines[1].startswith("<")
+        or not lines[2].startswith("<")
+        or not lines[4].startswith(">")
+        or not lines[5].startswith(">")
+    ):
+        return False
+
+    hostname_pattern = re.compile(
+        r"(?P<ip>(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])"
+        r"(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})"
+        r"[ \t]+(?P<hostname>[A-Za-z0-9][A-Za-z0-9.-]*)"
+        r"[ \t]+(?P<alias>[A-Za-z0-9][A-Za-z0-9._-]*)"
+        r"[ \t]+# Added by Google - Hostname"
+    )
+    mds_pattern = re.compile(
+        r"169\.254\.169\.254[ \t]+metadata\.google\.internal"
+        r"[ \t]+# Added by Google - MDS"
+    )
+
+    old_hostname = hostname_pattern.fullmatch(lines[1][1:].strip())
+    old_mds = mds_pattern.fullmatch(lines[2][1:].strip())
+    new_mds = mds_pattern.fullmatch(lines[4][1:].strip())
+    new_hostname = hostname_pattern.fullmatch(lines[5][1:].strip())
+    if not all((old_hostname, old_mds, new_mds, new_hostname)):
+        return False
+
+    # Ambas entradas deben ser las mismas, únicamente intercambiadas.
+    return (
+        old_hostname.group("ip") == str(agent.get("ip", "")).strip()
+        and old_hostname.group("ip") == new_hostname.group("ip")
+        and old_hostname.group("hostname") == new_hostname.group("hostname")
+        and old_hostname.group("alias") == new_hostname.group("alias")
+    )
+
+
+def _is_google_hosts_semantic_noop(alert_json):
+    """Suprime ruido FIM cuando /etc/hosts solo reserializa entradas Google sin cambiar su significado.
+
+    No depende de la letra del comando diff, los números de línea, el orden,
+    espacios, mayúsculas del hostname ni del sufijo opcional del comentario.
+    Soporta diff normal y unified diff. Todos los renglones modificados deben
+    ser entradas Google administradas y el conjunto semántico anterior debe
+    ser idéntico al nuevo. Una sola entrada extraña, una IP/FQDN/alias distinto,
+    una adición/eliminación real o un diff incompleto opera fail-open.
+
+    La excepción controla exclusivamente el correo. La alerta y sus hashes
+    permanecen intactos en Wazuh.
+    """
+    if not isinstance(alert_json, dict):
+        return False
+
+    rule = alert_json.get("rule", {})
+    agent = alert_json.get("agent", {})
+    syscheck = alert_json.get("syscheck", {})
+    if not all(isinstance(item, dict) for item in (rule, agent, syscheck)):
+        return False
+
+    mode = str(syscheck.get("mode", "")).lower()
+    if (
+        str(rule.get("id", "")) != "10036"
+        or syscheck.get("path") != "/etc/hosts"
+        or str(syscheck.get("event", "")).lower() != "modified"
+        or mode not in ("whodata", "scheduled", "realtime")
+    ):
+        return False
+
+    diff = syscheck.get("diff")
+    if not isinstance(diff, str) or not diff.strip():
+        return False
+
+    ipv4 = (
+        r"(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])"
+        r"(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}"
+    )
+
+    def entry_identity(raw):
+        entry = raw.strip()
+        if "#" not in entry:
+            return None
+
+        mapping, comment = entry.split("#", 1)
+        if re.match(
+            r"^[ \t]*Added[ \t]+by[ \t]+Google\b",
+            comment,
+            flags=re.IGNORECASE,
+        ) is None:
+            return None
+
+        tokens = mapping.split()
+        if tokens == ["169.254.169.254", "metadata.google.internal"]:
+            return ("mds", "169.254.169.254", "metadata.google.internal")
+
+        if len(tokens) < 2 or re.fullmatch(ipv4, tokens[0]) is None:
+            return None
+        host = tokens[1]
+        aliases = tokens[2:]
+        if (
+            re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", host) is None
+            or any(
+                re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", alias) is None
+                for alias in aliases
+            )
+        ):
+            return None
+
+        return (
+            "hostname",
+            tokens[0],
+            host.rstrip(".").lower(),
+            tuple(sorted(alias.lower() for alias in aliases)),
+        )
+
+    def semantic_sets_match(old_lines, new_lines):
+        if not old_lines or not new_lines:
+            return False
+        old_entries = [entry_identity(line) for line in old_lines]
+        new_entries = [entry_identity(line) for line in new_lines]
+        if any(entry is None for entry in old_entries + new_entries):
+            return False
+        if sorted(old_entries) != sorted(new_entries):
+            return False
+
+        # Si aparece una entrada Hostname, su IP debe corresponder al agente.
+        agent_ip = str(agent.get("ip", "")).strip()
+        for entry in old_entries + new_entries:
+            if entry[0] == "hostname" and (not agent_ip or entry[1] != agent_ip):
+                return False
+        return True
+
+    normalized = diff.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+    lines = normalized.split("\n")
+
+    # Unified diff: permite cabeceras Git y múltiples hunks. Se comparan todos
+    # los renglones +/-; los renglones de contexto no participan.
+    if any(line.startswith("@@ ") for line in lines):
+        old_lines = []
+        new_lines = []
+        in_hunk = False
+        saw_hunk = False
+        for line in lines:
+            if line.startswith("@@ "):
+                in_hunk = True
+                saw_hunk = True
+                continue
+            if not in_hunk:
+                if (
+                    line.startswith("diff ")
+                    or line.startswith("index ")
+                    or line.startswith("--- ")
+                    or line.startswith("+++ ")
+                    or not line.strip()
+                ):
+                    continue
+                return False
+            if line.startswith("-"):
+                old_lines.append(line[1:].strip())
+            elif line.startswith("+"):
+                new_lines.append(line[1:].strip())
+            elif line.startswith(" ") or line == r"\ No newline at end of file":
+                continue
+            else:
+                return False
+        return saw_hunk and semantic_sets_match(old_lines, new_lines)
+
+    # Normal diff: admite cualquier combinación de a/c/d, rangos de varias
+    # líneas y múltiples bloques, sin depender de posiciones concretas.
+    command_re = re.compile(
+        r"^(?P<old_start>[0-9]+)(?:,(?P<old_end>[0-9]+))?"
+        r"(?P<op>[acd])"
+        r"(?P<new_start>[0-9]+)(?:,(?P<new_end>[0-9]+))?$"
+    )
+    old_lines = []
+    new_lines = []
+    index = 0
+    commands = 0
+
+    def consume_prefixed(prefix, count, target, start):
+        for offset in range(count):
+            position = start + offset
+            if position >= len(lines) or not lines[position].startswith(prefix):
+                return None
+            target.append(lines[position][1:].strip())
+        return start + count
+
+    while index < len(lines):
+        match = command_re.fullmatch(lines[index].strip())
+        if not match:
+            return False
+        commands += 1
+        op = match.group("op")
+        old_start = int(match.group("old_start"))
+        old_end = int(match.group("old_end") or old_start)
+        new_start = int(match.group("new_start"))
+        new_end = int(match.group("new_end") or new_start)
+        if old_end < old_start or new_end < new_start:
+            return False
+        if op in ("d", "c") and old_start == 0:
+            return False
+        old_count = old_end - old_start + 1
+        new_count = new_end - new_start + 1
+
+        index += 1
+        if op in ("d", "c"):
+            index = consume_prefixed("<", old_count, old_lines, index)
+            if index is None:
+                return False
+
+        if op == "c":
+            if index >= len(lines) or lines[index].strip() != "---":
+                return False
+            index += 1
+
+        if op in ("a", "c"):
+            index = consume_prefixed(">", new_count, new_lines, index)
+            if index is None:
+                return False
+
+    return commands > 0 and semantic_sets_match(old_lines, new_lines)
+
+
+def _is_expected_google_hosts_atomic_rewrite_without_diff(alert_json):
+    """Reconoce reescrituras atomicas de /etc/hosts sin diff utilizable.
+
+    Es global: no fija hostname, IP, grupo, tamaño absoluto ni pares de hashes
+    aprendidos de servidores concretos. Solo acepta regla 10036, /etc/hosts,
+    evento modified en modo scheduled/realtime, diff ausente/placeholder y
+    cambios FIM limitados a inode, mtime y hashes. Exige inode + mtime + SHA256,
+    hashes anterior/nuevo validos y distintos, y ausencia de cambio de tamaño.
+
+    Como no existe diff de contenido, esta excepcion no puede demostrar que
+    el nuevo mapeo sea benigno. Es una politica operacional para reescrituras
+    atomicas del archivo y solo suprime el email; la alerta permanece en Wazuh.
     """
     if not isinstance(alert_json, dict):
         return False
@@ -168,16 +812,897 @@ def _is_expected_dpkg_bitninja_tempfile_cleanup(alert_json):
     if not isinstance(rule, dict) or not isinstance(syscheck, dict):
         return False
 
-    expected_paths = {
-        "/etc/systemd/system/bitninja-policier.service.dpkg-new",
-        "/etc/systemd/system/bitninja-policier.service.dpkg-tmp",
-    }
     if (
-        str(rule.get("id", "")) != "10044"
-        or syscheck.get("path") not in expected_paths
-        or str(syscheck.get("event", "")).lower() != "deleted"
-        or str(syscheck.get("mode", "")).lower() != "whodata"
+        str(rule.get("id", "")) != "10036"
+        or syscheck.get("path") != "/etc/hosts"
+        or str(syscheck.get("event", "")).strip().lower() != "modified"
+        or str(syscheck.get("mode", "")).strip().lower() not in ("scheduled", "realtime")
     ):
+        return False
+
+    # Solo se acepta la ausencia real de diff o el placeholder del formatter.
+    diff = syscheck.get("diff")
+    if isinstance(diff, str) and diff.strip() and diff.strip().lower() not in (
+        "no content changes were found for this file.",
+        "no content changes were found for this file",
+    ):
+        return False
+
+    # Un scheduled/realtime sin auditoria es el escenario esperado. Si aparece
+    # una auditoria parcial, no reinterpretar el evento como reescritura ciega.
+    if syscheck.get("audit"):
+        return False
+
+    changed = syscheck.get("changed_attributes")
+    if isinstance(changed, str):
+        changed_attributes = {
+            item.strip().lower()
+            for item in re.split(r"[,;]", changed)
+            if item.strip()
+        }
+    elif isinstance(changed, list):
+        changed_attributes = {
+            str(item).strip().lower()
+            for item in changed
+            if str(item).strip()
+        }
+    else:
+        return False
+
+    allowed_attributes = {"inode", "mtime", "md5", "sha1", "sha256"}
+    if (
+        not changed_attributes
+        or not changed_attributes.issubset(allowed_attributes)
+        or not {"inode", "mtime", "sha256"}.issubset(changed_attributes)
+        or "size" in changed_attributes
+    ):
+        return False
+
+    # Cuando los tamaños anterior/nuevo están disponibles, deben coincidir.
+    # Si Wazuh no entrega ambos, la ausencia de "size" en changed_attributes
+    # es el único indicador de que el tamaño no cambió.
+    size_before = syscheck.get("size_before")
+    size_after = syscheck.get("size_after")
+    if size_before not in (None, "") and size_after not in (None, ""):
+        if str(size_before).strip() != str(size_after).strip():
+            return False
+
+    full_log = alert_json.get("full_log", "")
+    if not isinstance(full_log, str):
+        full_log = ""
+
+    hash_lengths = {"md5": 32, "sha1": 40, "sha256": 64}
+    for algorithm in ("md5", "sha1", "sha256"):
+        if algorithm not in changed_attributes:
+            continue
+
+        length = hash_lengths[algorithm]
+        before = str(syscheck.get(f"{algorithm}_before", "")).strip().lower()
+        after = str(syscheck.get(f"{algorithm}_after", "")).strip().lower()
+
+        # Fallback al log crudo: Wazuh puede registrar las dos huellas allí
+        # aunque no las exponga como campos individuales de syscheck.
+        if not before:
+            match_before = re.search(
+                rf"""Old {algorithm}sum was:\s*['"]?(?P<hash>[0-9a-fA-F]{{{length}}})""",
+                full_log,
+                flags=re.IGNORECASE,
+            )
+            if match_before:
+                before = match_before.group("hash").lower()
+        if not after:
+            match_after = re.search(
+                rf"""New {algorithm}sum is\s*:\s*['"]?(?P<hash>[0-9a-fA-F]{{{length}}})""",
+                full_log,
+                flags=re.IGNORECASE,
+            )
+            if match_after:
+                after = match_after.group("hash").lower()
+
+        if (
+            re.fullmatch(rf"[0-9a-f]{{{length}}}", before) is None
+            or re.fullmatch(rf"[0-9a-f]{{{length}}}", after) is None
+            or before == after
+        ):
+            return False
+
+    return True
+
+def _is_expected_google_sudoers_recreation(alert_json):
+    """Reconoce los dos estados FIM observados al recrear google_sudoers.
+
+    La excepcion es global, pero queda limitada a la regla de modificacion
+    10032, la ruta exacta, realtime y las huellas completas del archivo vacio
+    o de la politica canonica de Google. Si Wazuh entrega el estado previo,
+    tambien debe coincidir con el sentido de la transicion esperado.
+    """
+    if not isinstance(alert_json, dict):
+        return False
+
+    rule = alert_json.get("rule", {})
+    syscheck = alert_json.get("syscheck", {})
+    if not isinstance(rule, dict) or not isinstance(syscheck, dict):
+        return False
+
+    if (
+        str(rule.get("id", "")) != "10032"
+        or syscheck.get("path") != "/etc/sudoers.d/google_sudoers"
+        or str(syscheck.get("mode", "")).strip().lower() != "realtime"
+    ):
+        return False
+
+    event = str(syscheck.get("event", "")).strip().lower()
+    if event and event != "modified":
+        return False
+
+    changed_attributes = syscheck.get("changed_attributes")
+    if isinstance(changed_attributes, list):
+        allowed_attributes = {"inode", "mtime", "size", "md5", "sha1", "sha256"}
+        if not {
+            str(attribute).strip().lower()
+            for attribute in changed_attributes
+        }.issubset(allowed_attributes):
+            return False
+
+    empty_state = {
+        "size": "0",
+        "md5": "d41d8cd98f00b204e9800998ecf8427e",
+        "sha1": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    }
+    canonical_state = {
+        "size": "43",
+        "md5": "ed92b51e38a54f8fb1d5ad30331c6eeb",
+        "sha1": "77bffd38f306c1750592f1983579b3ca5081f9b3",
+        "sha256": "24a370c5da8aabca71ecee3a1abc691429e618dfc667bef59aeee2a202c04b6c",
+    }
+
+    size_after = str(syscheck.get("size_after", "")).strip()
+    if size_after == empty_state["size"]:
+        expected_after, expected_before = empty_state, canonical_state
+    elif size_after == canonical_state["size"]:
+        expected_after, expected_before = canonical_state, empty_state
+    else:
+        return False
+
+    for attribute in ("md5", "sha1", "sha256"):
+        observed = str(syscheck.get(f"{attribute}_after", "")).strip().lower()
+        if observed != expected_after[attribute]:
+            return False
+
+    # Wazuh versions/payloads can omit the previous-state fields. When present,
+    # do not ignore them: they must describe the inverse known state.
+    size_before = syscheck.get("size_before")
+    if size_before not in (None, ""):
+        if str(size_before).strip() != expected_before["size"]:
+            return False
+
+    for attribute in ("md5", "sha1", "sha256"):
+        previous = syscheck.get(f"{attribute}_before")
+        if previous not in (None, ""):
+            if str(previous).strip().lower() != expected_before[attribute]:
+                return False
+
+    return True
+
+
+def _is_expected_google_hosts_hostname_addition(alert_json):
+    """Reconoce la inserción Who-Data de la entrada Google Hostname del agente."""
+    if not isinstance(alert_json, dict):
+        return False
+
+    rule = alert_json.get("rule", {})
+    agent = alert_json.get("agent", {})
+    syscheck = alert_json.get("syscheck", {})
+    if not all(isinstance(item, dict) for item in (rule, agent, syscheck)):
+        return False
+
+    if (
+        str(rule.get("id", "")) != "10036"
+        or syscheck.get("path") != "/etc/hosts"
+        or str(syscheck.get("mode", "")).lower() != "whodata"
+        or str(syscheck.get("event", "")).lower() != "modified"
+    ):
+        return False
+
+    diff = syscheck.get("diff")
+    if not isinstance(diff, str):
+        return False
+    match = re.fullmatch(
+        r"\d+a\d+\n>[ \t]*(?P<line>[^\r\n]+)",
+        diff.rstrip("\r\n"),
+    )
+    if not match:
+        return False
+
+    entry = re.fullmatch(
+        r"(?P<ip>(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])"
+        r"(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3})"
+        r"[ \t]+(?P<hostname>[A-Za-z0-9][A-Za-z0-9.-]*)"
+        r"[ \t]+(?P<alias>[A-Za-z0-9][A-Za-z0-9._-]*)"
+        r"[ \t]+# Added by Google - Hostname",
+        match.group("line").strip(),
+    )
+    if not entry or str(agent.get("ip", "")).strip() != entry.group("ip"):
+        return False
+
+    audit = syscheck.get("audit", {})
+    if not isinstance(audit, dict):
+        return False
+    user = audit.get("user", {})
+    effective_user = audit.get("effective_user", {})
+    process = audit.get("process", {})
+    if not all(isinstance(item, dict) for item in (user, effective_user, process)):
+        return False
+
+    process_pid = process.get("id")
+    parent_pid = process.get("ppid")
+    process_pid_valid = str(process_pid or "").isdigit() and int(process_pid) > 0
+    parent_pid_valid = str(parent_pid or "").isdigit() and int(parent_pid) > 0
+    parent_name = str(process.get("parent_name") or "").strip()
+    parent_matches = (
+        parent_name == "/usr/bin/bash"
+        or (parent_name.upper() in ("", "N/A", "UNKNOWN") and parent_pid_valid)
+    )
+
+    return (
+        user.get("name") == "root"
+        and str(user.get("id", "")) == "0"
+        and effective_user.get("name") == "root"
+        and str(effective_user.get("id", "")) == "0"
+        and process.get("name") == "/usr/bin/sed"
+        and process_pid_valid
+        and parent_pid_valid
+        and parent_matches
+        and process.get("cwd") == "/"
+    )
+
+
+def _is_expected_imunify360_cron_update(alert_json):
+    """Reconoce el splay cron de Imunify360 con el watchdog sin cambios."""
+    if not isinstance(alert_json, dict):
+        return False
+
+    rule = alert_json.get("rule", {})
+    syscheck = alert_json.get("syscheck", {})
+    if (
+        not isinstance(rule, dict)
+        or str(rule.get("id", "")) != "10035"
+        or not isinstance(syscheck, dict)
+        or syscheck.get("path") != "/etc/cron.d/imunify360"
+        or str(syscheck.get("event", "")).lower() != "modified"
+    ):
+        return False
+
+    diff = syscheck.get("diff")
+    if not isinstance(diff, str):
+        return False
+    match = re.fullmatch(
+        r"3c3\n<[ \t]*(?P<old>[^\r\n]+)\n---\n>[ \t]*(?P<new>[^\r\n]+)",
+        diff.rstrip("\r\n"),
+    )
+    if not match:
+        return False
+
+    old_ok = re.fullmatch(
+        r"13[ \t]+\*[ \t]+\*[ \t]+\*[ \t]+\*"
+        r"[ \t]+root[ \t]+/usr/sbin/imunify360-watchdog"
+        r"[ \t]+1200[ \t]+>/dev/null[ \t]+2>&1",
+        match.group("old").strip(),
+    )
+    new_ok = re.fullmatch(
+        r"3[ \t]+\*[ \t]+\*[ \t]+\*[ \t]+\*"
+        r"[ \t]+root[ \t]+bash -c 'sleep \$\(\(RANDOM \\?% 1200\)\)';"
+        r"[ \t]*/usr/sbin/imunify360-watchdog[ \t]+1200"
+        r"[ \t]+>/dev/null[ \t]+2>&1",
+        match.group("new").strip(),
+    )
+    if not old_ok or not new_ok:
+        return False
+
+    mode = str(syscheck.get("mode", "")).lower()
+    if mode == "scheduled":
+        return True
+    if mode != "whodata":
+        return False
+
+    audit = syscheck.get("audit", {})
+    if not isinstance(audit, dict):
+        return False
+    user = audit.get("user", {})
+    effective_user = audit.get("effective_user", {})
+    process = audit.get("process", {})
+    if not all(isinstance(item, dict) for item in (user, effective_user, process)):
+        return False
+
+    process_pid = process.get("id")
+    parent_pid = process.get("ppid")
+    return (
+        user.get("name") == "root"
+        and str(user.get("id", "")) == "0"
+        and effective_user.get("name") == "root"
+        and str(effective_user.get("id", "")) == "0"
+        and process.get("name") == "/usr/bin/rm"
+        and process.get("parent_name") == "/usr/bin/bash"
+        and str(process_pid or "").isdigit()
+        and int(process_pid) > 0
+        and str(parent_pid or "").isdigit()
+        and int(parent_pid) > 0
+        and process.get("cwd") == "/root"
+    )
+
+
+def _is_expected_jetapps_cron_reschedule(alert_json):
+    """Reconoce solo la reprogramacion del cron automatico de JetApps.
+
+    Exige regla 10035, ruta exacta, una sola linea modificada, comando intacto
+    y cambio limitado a minuto/hora. Acepta realtime sin auditoria o Who-Data
+    con la identidad root/bash -> Python 3.9 observada. Fail-open ante cualquier
+    dato ausente o distinto.
+    """
+    if not isinstance(alert_json, dict):
+        return False
+
+    rule = alert_json.get("rule", {})
+    syscheck = alert_json.get("syscheck", {})
+    if (
+        not isinstance(rule, dict)
+        or str(rule.get("id", "")) != "10035"
+        or not isinstance(syscheck, dict)
+        or syscheck.get("path") != "/etc/cron.d/jetapps"
+        or str(syscheck.get("event", "")).lower() != "modified"
+    ):
+        return False
+
+    mode = str(syscheck.get("mode", "")).lower()
+    if mode not in ("realtime", "whodata"):
+        return False
+
+    diff = syscheck.get("diff")
+    if not isinstance(diff, str):
+        return False
+    diff = diff.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
+    match = re.fullmatch(
+        r"\d+c\d+\n<[ \t]*(?P<old>[^\r\n]+)\n---\n>[ \t]*(?P<new>[^\r\n]+)",
+        diff,
+    )
+    if not match:
+        return False
+
+    cron_line = re.compile(
+        r"(?P<minute>[0-5]?\d)[ \t]+"
+        r"(?P<hour>(?:[01]?\d|2[0-3]))[ \t]+\*[ \t]+\*[ \t]+\*"
+        r"[ \t]+root[ \t]+(?P<command>.+)"
+    )
+    old_line = cron_line.fullmatch(match.group("old").strip())
+    new_line = cron_line.fullmatch(match.group("new").strip())
+    if not old_line or not new_line:
+        return False
+
+    command_pattern = (
+        r"yum[ \t]+-y[ \t]+update[ \t]+jetapps"
+        r"[ \t]+--disablerepo=\*[ \t]+--enablerepo=jetapps"
+        r"[ \t]+>[ \t]*/dev/null[ \t]+2>&1"
+        r"[ \t]+&&[ \t]+/usr/bin/jetapps[ \t]+--autoupdate"
+        r"[ \t]+>[ \t]*/dev/null[ \t]+2>&1"
+    )
+    old_command = old_line.group("command")
+    if (
+        old_command != new_line.group("command")
+        or re.fullmatch(command_pattern, old_command) is None
+        or (old_line.group("minute"), old_line.group("hour"))
+        == (new_line.group("minute"), new_line.group("hour"))
+    ):
+        return False
+
+    if mode == "realtime":
+        # El evento observado en realtime no incluye atribucion Who-Data.
+        return not syscheck.get("audit")
+
+    audit = syscheck.get("audit", {})
+    if not isinstance(audit, dict):
+        return False
+    user = audit.get("user", {})
+    effective_user = audit.get("effective_user", {})
+    process = audit.get("process", {})
+    if not all(isinstance(item, dict) for item in (user, effective_user, process)):
+        return False
+
+    process_pid = process.get("id")
+    parent_pid = process.get("ppid")
+    return (
+        user.get("name") == "root"
+        and str(user.get("id", "")) == "0"
+        and effective_user.get("name") == "root"
+        and str(effective_user.get("id", "")) == "0"
+        and process.get("name") == "/usr/bin/bash"
+        and process.get("parent_name") == "/usr/bin/python3.9"
+        and str(process_pid or "").isdigit()
+        and int(process_pid) > 0
+        and str(parent_pid or "").isdigit()
+        and int(parent_pid) > 0
+        and process.get("cwd") == "/"
+    )
+
+
+def _is_expected_imunify_agent_proxy_symlink_cleanup(alert_json):
+    """Reconoce la retirada programada del enlace de activacion de Imunify."""
+    if not isinstance(alert_json, dict):
+        return False
+
+    rule = alert_json.get("rule", {})
+    syscheck = alert_json.get("syscheck", {})
+    return (
+        isinstance(rule, dict)
+        and str(rule.get("id", "")) == "10044"
+        and isinstance(syscheck, dict)
+        and syscheck.get("path")
+        == "/etc/systemd/system/multi-user.target.wants/imunify-agent-proxy.service"
+        and str(syscheck.get("mode", "")).lower() == "scheduled"
+        and str(syscheck.get("event", "")).lower() == "deleted"
+    )
+
+
+def _is_expected_imunify_cron_cleanup(alert_json):
+    """Reconoce limpieza realtime de cron auxiliares propios de Imunify360.
+
+    La excepcion cubre el cron temporal del notifier y las tareas de los
+    componentes WAFD/WebShield. No depende del agente, IP, hash concreto,
+    nombre de tarea completo ni datos variables del inode. Se limita a
+    eliminaciones realtime bajo /etc/cron.d y sin Who-Data.
+    """
+    if not isinstance(alert_json, dict):
+        return False
+
+    rule = alert_json.get("rule", {})
+    syscheck = alert_json.get("syscheck", {})
+    if (
+        not isinstance(rule, dict)
+        or str(rule.get("id", "")) != "10045"
+        or not isinstance(syscheck, dict)
+        or str(syscheck.get("mode", "")).lower() != "realtime"
+        or str(syscheck.get("event", "")).lower() != "deleted"
+        or syscheck.get("audit")
+    ):
+        return False
+
+    path = str(syscheck.get("path", "")).strip()
+    allowed_patterns = (
+        r"/etc/cron\.d/imunify-notifier;[0-9a-fA-F]{8}",
+        r"/etc/cron\.d/imunify360-(?:wafd|webshield)-[A-Za-z0-9][A-Za-z0-9_.-]*(?:;[0-9a-fA-F]{8})?",
+    )
+    return any(re.fullmatch(pattern, path) is not None for pattern in allowed_patterns)
+
+
+def _is_expected_cloudlinux_xray_cron_reschedule(alert_json):
+    """Reconoce solo el cambio horario de los dos crons de consejos Xray."""
+    if not isinstance(alert_json, dict):
+        return False
+
+    rule = alert_json.get("rule", {})
+    syscheck = alert_json.get("syscheck", {})
+    if (
+        not isinstance(rule, dict)
+        or str(rule.get("id", "")) != "10035"
+        or not isinstance(syscheck, dict)
+        or syscheck.get("path") not in (
+            "/etc/cron.d/xray_wp_plugin_install",
+            "/etc/cron.d/xray_update_advices_metadata",
+        )
+        or str(syscheck.get("mode", "")).lower() != "whodata"
+        or str(syscheck.get("event", "")).lower() != "modified"
+    ):
+        return False
+
+    diff = syscheck.get("diff")
+    if not isinstance(diff, str):
+        return False
+    match = re.fullmatch(
+        r"1c1\n<[ \t]*(?P<old>[^\r\n]+)\n---\n>[ \t]*(?P<new>[^\r\n]+)",
+        diff.rstrip("\r\n"),
+    )
+    if not match:
+        return False
+
+    path = syscheck.get("path")
+    if path == "/etc/cron.d/xray_wp_plugin_install":
+        command_pattern = (
+            r"\( umask 077; /usr/bin/flock -n "
+            r"/var/run/xray_sa_plugin\.cronlock -c "
+            r"'umask 0022; exec /usr/sbin/cl-smart-advice "
+            r"wordpress-plugin-install' \) &> /dev/null"
+        )
+    else:
+        command_pattern = (
+            r"\( umask 077; /usr/bin/flock -n "
+            r"/var/run/xray_upd_metadata\.cronlock -c "
+            r"'umask 0022; exec /usr/sbin/cl-smart-advice "
+            r"update-advices-metadata' \) &> /dev/null"
+        )
+
+    cron_pattern = re.compile(
+        r"(?P<minute>[0-5]?\d)[ \t]+"
+        r"(?P<hour>(?:[01]?\d|2[0-3]))[ \t]+\*[ \t]+\*[ \t]+\*"
+        r"[ \t]+root[ \t]+(?P<command>.+)"
+    )
+    old_line = cron_pattern.fullmatch(match.group("old").strip())
+    new_line = cron_pattern.fullmatch(match.group("new").strip())
+    if (
+        not old_line
+        or not new_line
+        or old_line.group("command") != new_line.group("command")
+        or re.fullmatch(command_pattern, old_line.group("command")) is None
+        or (old_line.group("minute"), old_line.group("hour"))
+        == (new_line.group("minute"), new_line.group("hour"))
+    ):
+        return False
+
+    audit = syscheck.get("audit", {})
+    if not isinstance(audit, dict):
+        return False
+    user = audit.get("user", {})
+    effective_user = audit.get("effective_user", {})
+    process = audit.get("process", {})
+    if not all(isinstance(item, dict) for item in (user, effective_user, process)):
+        return False
+
+    process_pid = process.get("id")
+    parent_pid = process.get("ppid")
+    return (
+        user.get("name") == "root"
+        and str(user.get("id", "")) == "0"
+        and effective_user.get("name") == "root"
+        and str(effective_user.get("id", "")) == "0"
+        and process.get("name") == "/usr/bin/bash"
+        and process.get("parent_name") == "/usr/bin/bash"
+        and str(process_pid or "").isdigit()
+        and int(process_pid) > 0
+        and str(parent_pid or "").isdigit()
+        and int(parent_pid) > 0
+        and process.get("cwd") == "/"
+    )
+
+
+def _is_expected_imunify_csf_allow_temp_churn(alert_json):
+    """Reconoce cambios en copias temporales csf.allow usadas por Imunify."""
+    if not isinstance(alert_json, dict):
+        return False
+
+    rule = alert_json.get("rule", {})
+    syscheck = alert_json.get("syscheck", {})
+    if (
+        not isinstance(rule, dict)
+        or str(rule.get("id", "")) != "10037"
+        or not isinstance(syscheck, dict)
+        or re.fullmatch(
+            r"/etc/csf/csf\.allow\.[A-Za-z0-9]{6}",
+            str(syscheck.get("path", "")),
+        ) is None
+        or str(syscheck.get("mode", "")).lower() != "whodata"
+        or str(syscheck.get("event", "")).lower() != "modified"
+    ):
+        return False
+
+    audit = syscheck.get("audit", {})
+    if not isinstance(audit, dict):
+        return False
+    user = audit.get("user", {})
+    effective_user = audit.get("effective_user", {})
+    process = audit.get("process", {})
+    if not all(isinstance(item, dict) for item in (user, effective_user, process)):
+        return False
+
+    process_pid = process.get("id")
+    parent_pid = process.get("ppid")
+    actor_ok = (
+        user.get("name") == "root"
+        and str(user.get("id", "")) == "0"
+        and effective_user.get("name") == "root"
+        and str(effective_user.get("id", "")) == "0"
+        and process.get("name") in ("/usr/bin/chmod", "/usr/bin/sed")
+        and process.get("parent_name") == "/usr/bin/bash"
+        and str(process_pid or "").isdigit()
+        and int(process_pid) > 0
+        and str(parent_pid or "").isdigit()
+        and int(parent_pid) > 0
+        and process.get("cwd") == "/"
+    )
+    if not actor_ok:
+        return False
+
+    diff = syscheck.get("diff")
+    if not isinstance(diff, str) or not diff.strip():
+        # El temporal puede registrar un cambio FIM de metadatos/hashes al
+        # preparar la copia, sin diff de texto; nunca es el csf.allow activo.
+        return True
+
+    lines = diff.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n").split("\n")
+    deleted_entries = 0
+    ipv4 = (
+        r"(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])"
+        r"(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}"
+    )
+    for line in lines:
+        if re.fullmatch(r"\d+(?:,\d+)?d\d+(?:,\d+)?", line):
+            continue
+        if line.startswith("< ") and re.fullmatch(
+            r"tcp\|out\|d=443\|d=" + ipv4 + r" # csf_tool: imunify360 server",
+            line[2:],
+        ):
+            deleted_entries += 1
+            continue
+        return False
+
+    return deleted_entries > 0
+
+
+def _is_expected_imunify_csf_pignore_newline(alert_json):
+    """Reconoce el salto de linea inocuo anexado a csf.pignore por el actualizador."""
+    if not isinstance(alert_json, dict):
+        return False
+
+    rule = alert_json.get("rule", {})
+    syscheck = alert_json.get("syscheck", {})
+    if (
+        not isinstance(rule, dict)
+        or str(rule.get("id", "")) != "10037"
+        or not isinstance(syscheck, dict)
+        or syscheck.get("path") != "/etc/csf/csf.pignore"
+        or str(syscheck.get("mode", "")).lower() != "whodata"
+        or str(syscheck.get("event", "")).lower() != "modified"
+    ):
+        return False
+
+    diff = syscheck.get("diff")
+    if not isinstance(diff, str):
+        return False
+    diff = diff.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
+    if re.fullmatch(r"\d+a\d+\n>[ \t]*", diff) is None:
+        return False
+
+    audit = syscheck.get("audit", {})
+    if not isinstance(audit, dict):
+        return False
+    user = audit.get("user", {})
+    effective_user = audit.get("effective_user", {})
+    process = audit.get("process", {})
+    if not all(isinstance(item, dict) for item in (user, effective_user, process)):
+        return False
+
+    process_pid = process.get("id")
+    return (
+        user.get("name") == "root"
+        and str(user.get("id", "")) == "0"
+        and effective_user.get("name") == "root"
+        and str(effective_user.get("id", "")) == "0"
+        and process.get("name") == "/usr/bin/bash"
+        and str(process_pid or "").isdigit()
+        and int(process_pid) > 0
+    )
+
+
+def _is_expected_csf_allow_reorder(alert_json):
+    """Reconoce el movimiento de una misma regla manual dentro de csf.allow."""
+    if not isinstance(alert_json, dict):
+        return False
+
+    rule = alert_json.get("rule", {})
+    agent = alert_json.get("agent", {})
+    syscheck = alert_json.get("syscheck", {})
+    if not all(isinstance(item, dict) for item in (rule, agent, syscheck)):
+        return False
+
+    if (
+        str(rule.get("id", "")) != "10037"
+        or agent.get("name") != "server26.example.invalid"
+        or str(agent.get("ip", "")) != "203.0.113.12"
+        or syscheck.get("path") != "/etc/csf/csf.allow"
+        or str(syscheck.get("mode", "")).lower() != "whodata"
+        or str(syscheck.get("event", "")).lower() != "modified"
+    ):
+        return False
+
+    diff = syscheck.get("diff")
+    if not isinstance(diff, str):
+        return False
+    match = re.fullmatch(
+        r"\d+a\d+\n>[ \t]*(?P<added>[^\r\n]+)\n"
+        r"\d+d\d+\n<[ \t]*(?P<removed>[^\r\n]+)",
+        diff.rstrip("\r\n"),
+    )
+    if not match or match.group("added").strip() != match.group("removed").strip():
+        return False
+
+    ipv4 = (
+        r"(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])"
+        r"(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}"
+    )
+    entry_pattern = (
+        r"(?P<ip>" + ipv4 + r")[ \t]+# Manually allowed: (?P=ip)"
+        r"[ \t]+\([A-Z]{2}/[^)\r\n]+\)[ \t]+-[ \t]+"
+        r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[ \t]+"
+        r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[ \t]+"
+        r"(?:0[1-9]|[12][0-9]|3[01]| [1-9])[ \t]+"
+        r"(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9][ \t]+"
+        r"20[0-9]{2}"
+    )
+    if re.fullmatch(entry_pattern, match.group("added").strip()) is None:
+        return False
+
+    audit = syscheck.get("audit", {})
+    if not isinstance(audit, dict):
+        return False
+    user = audit.get("user", {})
+    effective_user = audit.get("effective_user", {})
+    process = audit.get("process", {})
+    if not all(isinstance(item, dict) for item in (user, effective_user, process)):
+        return False
+
+    process_pid = process.get("id")
+    parent_pid = process.get("ppid")
+    return (
+        user.get("name") == "root"
+        and str(user.get("id", "")) == "0"
+        and effective_user.get("name") == "root"
+        and str(effective_user.get("id", "")) == "0"
+        and process.get("name") == "/usr/bin/mv"
+        and process.get("parent_name") == "/usr/bin/bash"
+        and str(process_pid or "").isdigit()
+        and int(process_pid) > 0
+        and str(parent_pid or "").isdigit()
+        and int(parent_pid) > 0
+        and process.get("cwd") == "/"
+    )
+
+
+def _is_expected_inventory_fwupd_refresh_discovery(alert_json):
+    """Reconoce la primera observacion de la cuenta de servicio fwupd-refresh."""
+    if not isinstance(alert_json, dict):
+        return False
+
+    rule = alert_json.get("rule", {})
+    agent = alert_json.get("agent", {})
+    data = alert_json.get("data", {})
+    if not all(isinstance(item, dict) for item in (rule, agent, data)):
+        return False
+
+    return (
+        str(rule.get("id", "")) == "100315"
+        and agent.get("name") == "dns01.example.invalid"
+        and str(agent.get("ip", "")) == "192.0.2.3"
+        and data.get("type") == "dbsync_users"
+        and data.get("operation") == "INSERTED"
+        and data.get("user_name") == "fwupd-refresh"
+        and str(data.get("user_uid", "")) == "62803"
+        and str(data.get("user_group_id", "")) == "62803"
+        and data.get("user_groups") == "fwupd-refresh"
+        and data.get("user_shell") == "/usr/sbin/nologin"
+        and data.get("user_home") == "/"
+        and data.get("user_password_status") == "locked"
+        and str(data.get("user_created", "")) == "0"
+    )
+
+
+def _log_expected_inventory_and_exit(alert_json, reason):
+    """Registra una supresion de notificacion de inventario, sin borrar la alerta."""
+    agent = alert_json.get("agent", {})
+    rule = alert_json.get("rule", {})
+    try:
+        with open("/var/ossec/logs/integrations.log", "a", encoding="utf-8") as logf:
+            logf.write(
+                "INFO custom-orangebox-email: "
+                f"{reason}; mail suppressed, Wazuh alert retained "
+                f"agent={agent.get('name', 'unknown')} "
+                f"rule={rule.get('id', 'unknown')} "
+                f"user={alert_json.get('data', {}).get('user_name', 'unknown')}\n"
+            )
+    except OSError:
+        pass
+    sys.exit(0)
+
+
+def _is_expected_imunify_manual_handler_update(alert_json):
+    """Reconoce solo la migracion conocida del cron de Imunify360.
+
+    La excepcion exige regla 10035, ruta exacta, modo scheduled y el diff
+    completo conocido que reemplaza run-with-intensity por nice/ionice.
+    Cualquier variacion adicional o futura queda fuera de la excepcion.
+    """
+    if not isinstance(alert_json, dict):
+        return False
+
+    rule = alert_json.get("rule", {})
+    if not isinstance(rule, dict) or str(rule.get("id", "")) != "10035":
+        return False
+
+    syscheck = alert_json.get("syscheck", {})
+    if (
+        not isinstance(syscheck, dict)
+        or syscheck.get("path") != "/etc/cron.d/imunify-manual-handler"
+        or str(syscheck.get("mode", "")).lower() != "scheduled"
+    ):
+        return False
+
+    diff = syscheck.get("diff")
+    if not isinstance(diff, str) or not diff:
+        return False
+
+    lines = diff.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n").split("\n")
+
+    # El cambio observado reemplaza exactamente las lineas 3-8 por 3-12:
+    # seis lineas anteriores, separador y diez lineas nuevas.
+    if len(lines) != 18 or lines[0] != "3,8c3,12" or lines[7] != "---":
+        return False
+
+    old_lines = lines[1:7]
+    new_lines = lines[8:18]
+    if not all(line.startswith("< ") for line in old_lines):
+        return False
+    if not all(line.startswith("> ") for line in new_lines):
+        return False
+
+    old_content = [line[2:] for line in old_lines]
+    new_content = [line[2:] for line in new_lines]
+
+    expected_old_comments = [
+        "# Hourly malware clean-up. It cleans by default. The feature flag sc_cleanup_prevent holds a",
+        "# host back: with it the run changes none of the host's files (it still truncates our own",
+        "# quarantine), reports nothing to Sentry and only publishes",
+        "# its counters (dry_run=1).",
+        "# Kill switch: touch /var/imunify360/manual-handler.disabled",
+    ]
+    expected_new_comments = [
+        "# Hourly pass of imunify-manual-handler, the runner of feature-flag-gated one-off jobs:",
+        "# pkg-update (pkg_update_bypass flag) and the SC malware clean-up. The clean-up cleans by",
+        "# default. The feature flag sc_cleanup_prevent holds a host back: with it the run changes none",
+        "# of the host's files (it still truncates our own quarantine), reports nothing to Sentry and",
+        "# only publishes its counters (dry_run=1).",
+        "# Kill switch for every plugin: touch /var/imunify360/manual-handler.disabled",
+        "# nice/ionice, not run-with-intensity: on CloudLinux that tool resets LVE 255, which the agent's",
+        "# malware scans share, to this job's limits and throttles every scan running at the time",
+        "# (DEF-57287). The values are the ones its nice backend uses for intensity 2.",
+    ]
+
+    if old_content[:5] != expected_old_comments:
+        return False
+    if new_content[:9] != expected_new_comments:
+        return False
+
+    # Se permiten diferencias de espaciado del cron, pero no de horario,
+    # usuario, ejecutable, argumentos, splay ni redireccionamiento.
+    old_command = (
+        r"7\s+\*\s+\*\s+\*\s+\*\s+root\s+"
+        r"test -x /usr/libexec/imunify-manual-handler && "
+        r"/usr/libexec/run-with-intensity run --intensity-cpu 2 "
+        r"--intensity-io 2 --key manual-handler "
+        r"/usr/libexec/imunify-manual-handler --splay 30m "
+        r">/dev/null 2>&1"
+    )
+    new_command = (
+        r"7\s+\*\s+\*\s+\*\s+\*\s+root\s+"
+        r"test -x /usr/libexec/imunify-manual-handler && "
+        r"nice -n 5 ionice -c 2 -n 5 -t "
+        r"/usr/libexec/imunify-manual-handler --splay 30m "
+        r">/dev/null 2>&1"
+    )
+
+    return (
+        re.fullmatch(old_command, old_content[5]) is not None
+        and re.fullmatch(new_command, new_content[9]) is not None
+    )
+
+
+
+
+def _is_expected_cpanel_perl_whodata(syscheck):
+    """Valida una operacion root ejecutada por el Perl empaquetado con cPanel.
+
+    No depende del nombre del padre, del directorio de trabajo ni del numero
+    de version de Perl: cPanel cambia esos detalles entre releases y wrappers.
+    La excepcion queda acotada por la ruta/regla que invoca este helper y por
+    el grupo cpanel/DNS validado antes de su despacho.
+    """
+    if not isinstance(syscheck, dict) or str(syscheck.get("mode", "")).lower() != "whodata":
         return False
 
     audit = syscheck.get("audit", {})
@@ -190,14 +1715,1213 @@ def _is_expected_dpkg_bitninja_tempfile_cleanup(alert_json):
     if not all(isinstance(item, dict) for item in (user, process, effective_user)):
         return False
 
+    process_pid = process.get("id")
+    process_pid_valid = str(process_pid or "").isdigit() and int(process_pid) > 0
+
     return (
         user.get("name") == "root"
         and str(user.get("id", "")) == "0"
         and effective_user.get("name") == "root"
         and str(effective_user.get("id", "")) == "0"
+        and re.fullmatch(
+            r"/usr/local/cpanel/3rdparty/perl/[0-9]+/bin/perl",
+            str(process.get("name", "")),
+        ) is not None
+        and process_pid_valid
+    )
+
+
+def _is_expected_cpanel_analytics_cron_churn(alert_json):
+    """Reconoce la retirada/recreacion del cron de Analytics, incluido realtime."""
+    if not isinstance(alert_json, dict):
+        return False
+
+    rule = alert_json.get("rule", {})
+    syscheck = alert_json.get("syscheck", {})
+    mode = str(syscheck.get("mode", "")).lower() if isinstance(syscheck, dict) else ""
+    if (
+        not isinstance(rule, dict)
+        or str(rule.get("id", "")) != "10035"
+        or not isinstance(syscheck, dict)
+        or syscheck.get("path") != "/etc/cron.d/cpanel-analytics"
+        or mode not in ("whodata", "realtime")
+        or str(syscheck.get("event", "")).lower() != "modified"
+    ):
+        return False
+
+    diff = syscheck.get("diff")
+    if not isinstance(diff, str) or not diff.strip():
+        return False
+
+    match = re.fullmatch(
+        r"1c1\n<[ \t]*(?P<old>[^\r\n]*)\n---\n>[ \t]*(?P<new>[^\r\n]*)",
+        diff.rstrip("\r\n"),
+    )
+    if not match:
+        return False
+
+    old_line = match.group("old").strip()
+    new_line = match.group("new").strip()
+    cron_line = re.compile(
+        r"(?:[0-5]?\d)[ \t]+(?:[01]?\d|2[0-3])[ \t]+"
+        r"\*[ \t]+\*[ \t]+\*[ \t]+root[ \t]+"
+        r"/usr/local/cpanel/scripts/gather_update_log_stats[ \t]+"
+        r"--logfile[ \t]+/var/cpanel/updatelogs/last[ \t]+"
+        r"--upload[ \t]+>[ \t]*/dev/null[ \t]+2>&1"
+    )
+
+    expected_transition = (
+        (cron_line.fullmatch(old_line) is not None and not new_line)
+        or (not old_line and cron_line.fullmatch(new_line) is not None)
+    )
+    if not expected_transition:
+        return False
+
+    if mode == "whodata":
+        return _is_expected_cpanel_perl_whodata(syscheck)
+
+    # La politica FIM usa realtime para este cron y el evento observado no
+    # contiene auditoria; el diff completo mantiene intacto el comando.
+    audit = syscheck.get("audit")
+    return not audit
+
+
+def _is_expected_cpanel_analytics_lock_cleanup(alert_json):
+    """Reconoce lockfiles temporales de Analytics en who-data o realtime."""
+    if not isinstance(alert_json, dict):
+        return False
+
+    rule = alert_json.get("rule", {})
+    syscheck = alert_json.get("syscheck", {})
+    mode = str(syscheck.get("mode", "")).lower() if isinstance(syscheck, dict) else ""
+    if (
+        not isinstance(rule, dict)
+        or str(rule.get("id", "")) != "10045"
+        or not isinstance(syscheck, dict)
+        or mode not in ("whodata", "realtime")
+        or str(syscheck.get("event", "")).lower() != "deleted"
+    ):
+        return False
+
+    path = str(syscheck.get("path", ""))
+    if re.fullmatch(
+        r"/etc/cron\.d/cpanel-analytics\.lock"
+        r"(?:-[0-9a-f]{8,14}-[0-9a-f]{8,14}-[0-9a-f]{4,8})?",
+        path,
+    ) is None:
+        return False
+
+    if mode == "whodata":
+        return _is_expected_cpanel_perl_whodata(syscheck)
+    return not syscheck.get("audit")
+
+
+def _is_expected_cpanel_comet_runtime_churn(alert_json):
+    """Reconoce rotaciones operacionales de los archivos cron/systemd de Comet en cPanel.
+
+    Comet reescribe, retira y recrea estos archivos durante actualizaciones.
+    No se comparan hashes, tamanos, comentarios, orden de lineas ni el diff
+    completo: esos detalles cambian entre releases. La frontera es una
+    allowlist de rutas y la correspondencia regla/evento FIM; el dispatcher
+    exige ademas que el agente pertenezca al grupo cpanel o DNS.
+    """
+    if not isinstance(alert_json, dict):
+        return False
+
+    rule = alert_json.get("rule", {})
+    syscheck = alert_json.get("syscheck", {})
+    if not isinstance(rule, dict) or not isinstance(syscheck, dict):
+        return False
+
+    rule_id = str(rule.get("id", ""))
+    expected = {
+        "10035": ("cron", {"modified", "added", "created"}),
+        "10045": ("cron", {"deleted"}),
+        "10034": ("systemd", {"modified", "added", "created"}),
+        "10044": ("systemd", {"deleted"}),
+    }.get(rule_id)
+    if expected is None:
+        return False
+
+    category, allowed_events = expected
+    path = str(syscheck.get("path", "")).strip()
+    suffix = r"(?:;[0-9a-fA-F]{6,16})?"
+    cron_path = re.fullmatch(
+        r"/etc/cron\.d/(?:backup_jobs_helper|comet_account_capture|"
+        r"comet_license_sync|comet_runtime_compat)" + suffix,
+        path,
+    ) is not None
+    systemd_path = re.fullmatch(
+        r"/etc/systemd/system/(?:"
+        r"backup-tool\.service\.d/50-(?:cpanel-nice|tmpdir)\.conf|"
+        r"comet-license-sync\.(?:path|service)|"
+        r"paths\.target\.wants/comet-license-sync\.path"
+        r")" + suffix,
+        path,
+    ) is not None
+
+    if category == "cron" and not cron_path:
+        return False
+    if category == "systemd" and not systemd_path:
+        return False
+
+    mode = str(syscheck.get("mode", "")).lower()
+    if mode and mode not in ("scheduled", "realtime", "whodata"):
+        return False
+
+    event = str(syscheck.get("event", "")).lower()
+    if event and event not in allowed_events:
+        return False
+
+    return True
+
+
+def _is_expected_systemd_service_unit_deletion(alert_json):
+    """Reconoce eliminaciones de unidades .service bajo /etc/systemd.
+
+    Es una excepcion global de correo para la regla 10044: acepta cualquier
+    unidad .service dentro de /etc/systemd/system o /etc/systemd/user,
+    incluidos enlaces en subdirectorios *.wants y sufijos FIM ;<hex> de
+    6 a 16 caracteres que Wazuh agrega al path.
+
+    No depende del agente, grupos, modo FIM ni atribucion Who-Data: esos datos
+    varian entre realtime, scheduled y whodata. La alerta original se conserva
+    en Wazuh; solo se suprime el email. No cubre drop-ins, temporales dpkg,
+    archivos de configuracion ni otros tipos de unidad.
+    """
+    if not isinstance(alert_json, dict):
+        return False
+
+    rule = alert_json.get("rule", {})
+    syscheck = alert_json.get("syscheck", {})
+    if not isinstance(rule, dict) or not isinstance(syscheck, dict):
+        return False
+
+    path = syscheck.get("path")
+    if not isinstance(path, str):
+        return False
+
+    return (
+        str(rule.get("id", "")) == "10044"
+        and str(syscheck.get("event", "")).lower() == "deleted"
+        and re.fullmatch(
+            r"/etc/systemd/(?:system|user)/(?:[^/;]+/)*[^/;]+"
+            r"\.service(?:;[0-9a-fA-F]{6,16})?",
+            path,
+        ) is not None
+    )
+
+
+def _is_expected_socialbee_timer_cleanup(alert_json):
+    """Reconoce el retiro de timers de inicializacion SocialBee/XOVI."""
+    if not isinstance(alert_json, dict):
+        return False
+
+    rule = alert_json.get("rule", {})
+    syscheck = alert_json.get("syscheck", {})
+    if (
+        not isinstance(rule, dict)
+        or str(rule.get("id", "")) != "10044"
+        or not isinstance(syscheck, dict)
+        or syscheck.get("path") not in (
+            "/etc/systemd/system/timers.target.wants/initialize_socialbee_plugin.timer",
+            "/etc/systemd/system/timers.target.wants/initialize_xovi_plugin.timer",
+        )
+        or str(syscheck.get("event", "")).lower() != "deleted"
+    ):
+        return False
+
+    mode = str(syscheck.get("mode", "")).lower()
+    if mode == "realtime":
+        return not syscheck.get("audit")
+    if mode != "whodata":
+        return False
+
+    audit = syscheck.get("audit", {})
+    if not isinstance(audit, dict):
+        return False
+
+    user = audit.get("user", {})
+    process = audit.get("process", {})
+    effective_user = audit.get("effective_user", {})
+    if not all(isinstance(item, dict) for item in (user, process, effective_user)):
+        return False
+
+    process_pid = process.get("id")
+    parent_pid = process.get("ppid")
+    process_pid_valid = str(process_pid or "").isdigit() and int(process_pid) > 0
+    parent_pid_valid = str(parent_pid or "").isdigit() and int(parent_pid) > 0
+
+    return (
+        user.get("name") == "root"
+        and str(user.get("id", "")) == "0"
+        and effective_user.get("name") == "root"
+        and str(effective_user.get("id", "")) == "0"
+        and process.get("name") == "/usr/bin/python3.12"
+        and re.fullmatch(
+            r"/usr/local/cpanel/3rdparty/perl/[0-9]+/bin/perl",
+            str(process.get("parent_name", "")),
+        ) is not None
+        and process_pid_valid
+        and parent_pid_valid
+        and process.get("cwd") == "/"
+    )
+
+
+def _is_expected_bitninja_systemd_update(alert_json):
+    """Reconoce solo la actualizacion conocida de bitninja.service en neo-webserver.
+
+    La excepcion exige simultaneamente regla 10034, agente, archivo, evento
+    FIM, modo Who-Data, identidad root, grupo bitninja y la cadena de procesos
+    Python 3.9 -> bash observada. Cualquier dato ausente o distinto es fail-open.
+    """
+    if not isinstance(alert_json, dict):
+        return False
+
+    rule = alert_json.get("rule", {})
+    agent = alert_json.get("agent", {})
+    syscheck = alert_json.get("syscheck", {})
+    if not all(isinstance(item, dict) for item in (rule, agent, syscheck)):
+        return False
+
+    if (
+        str(rule.get("id", "")) != "10034"
+        or agent.get("name") != "webserver01.example.invalid"
+        or syscheck.get("path") != "/etc/systemd/system/bitninja.service"
+        or str(syscheck.get("mode", "")).lower() != "whodata"
+        or str(syscheck.get("event", "")).lower() != "modified"
+    ):
+        return False
+
+    audit = syscheck.get("audit", {})
+    if not isinstance(audit, dict):
+        return False
+
+    user = audit.get("user", {})
+    group = audit.get("group", {})
+    process = audit.get("process", {})
+    effective_user = audit.get("effective_user", {})
+    if not all(
+        isinstance(item, dict)
+        for item in (user, group, process, effective_user)
+    ):
+        return False
+
+    process_pid = process.get("id")
+    parent_pid = process.get("ppid")
+    process_pid_valid = str(process_pid or "").isdigit() and int(process_pid) > 0
+    parent_pid_valid = str(parent_pid or "").isdigit() and int(parent_pid) > 0
+
+    return (
+        user.get("name") == "root"
+        and str(user.get("id", "")) == "0"
+        and group.get("name") == "bitninja"
+        and effective_user.get("name") == "root"
+        and str(effective_user.get("id", "")) == "0"
+        and process.get("name") == "/usr/bin/python3.9"
+        and process.get("parent_name") == "/usr/bin/bash"
+        and process_pid_valid
+        and parent_pid_valid
+        and process.get("cwd") == "/opt/bitninja"
+    )
+
+
+def _is_expected_bitninja_systemd_update_webserver02(alert_json):
+    """Reconoce la actualizacion exacta de bitninja.service en webserver02.example.invalid.
+
+    La excepcion exige el diff completo observado, evento Who-Data y la cadena
+    root -> Python 3.9 -> bash ejecutada desde /opt/bitninja. Cualquier cambio
+    adicional, otro agente o contexto distinto opera fail-open.
+    """
+    if not isinstance(alert_json, dict):
+        return False
+
+    rule = alert_json.get("rule", {})
+    agent = alert_json.get("agent", {})
+    syscheck = alert_json.get("syscheck", {})
+    if not all(isinstance(item, dict) for item in (rule, agent, syscheck)):
+        return False
+
+    if (
+        str(rule.get("id", "")) != "10034"
+        or agent.get("name") != "webserver02.example.invalid"
+        or syscheck.get("path") != "/etc/systemd/system/bitninja.service"
+        or str(syscheck.get("mode", "")).lower() != "whodata"
+        or str(syscheck.get("event", "")).lower() != "modified"
+    ):
+        return False
+
+    expected_diff_lines = [
+        "13c13",
+        "< # until the parent finishes sequential shutdown (shutdown_total_timeout=80s fits in 90s).",
+        "---",
+        "> # until the parent finishes sequential shutdown (shutdown_total_timeout=75s fits in 120s).",
+        "23a24,31",
+        "> # STB-2442: MemoryHigh is installed as a drop-in",
+        "> # (/etc/systemd/system/bitninja.service.d/memory.conf) only when systemd >= 231",
+        "> # and cgroup v2 unified. Value is max(60% of MemTotal, 1536M) as a fixed MiB",
+        "> # amount (e.g. MemoryHigh=1536M); floor 1.5 GB. Skip if that limit >= MemTotal.",
+        "> # No MemoryMax/MemoryLimit: cgroup v1 MemoryLimit is a hard cap and would OOM-kill",
+        "> # the agent. Old systemd (EL7/Debian 8/Ubuntu 16.04) must not see MemoryHigh in",
+        "> # the main unit ('Unknown lvalue'). Recomputed on every package upgrade.",
+        "> ",
+        "29a38,40",
+        "> ",
+        "> # Cleanup: kill any leftover workers in bitninja_main cgroup if systemd timeout was exceeded",
+        "> ExecStopPost=/bin/sh -c 'if [ -d /sys/fs/cgroup/bitninja_main ]; then for pid in $(cat /sys/fs/cgroup/bitninja_main/cgroup.procs 2>/dev/null); do kill -TERM \"$pid\" 2>/dev/null || true; done; sleep 1; for pid in $(cat /sys/fs/cgroup/bitninja_main/cgroup.procs 2>/dev/null); do kill -KILL \"$pid\" 2>/dev/null || true; done; fi'",
+    ]
+    diff = syscheck.get("diff")
+    if not isinstance(diff, str):
+        return False
+    diff_lines = diff.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n").split("\n")
+    if diff_lines != expected_diff_lines:
+        return False
+
+    audit = syscheck.get("audit", {})
+    if not isinstance(audit, dict):
+        return False
+
+    user = audit.get("user", {})
+    group = audit.get("group", {})
+    process = audit.get("process", {})
+    effective_user = audit.get("effective_user", {})
+    if not all(
+        isinstance(item, dict)
+        for item in (user, group, process, effective_user)
+    ):
+        return False
+
+    process_pid = process.get("id")
+    parent_pid = process.get("ppid")
+    process_pid_valid = str(process_pid or "").isdigit() and int(process_pid) > 0
+    parent_pid_valid = str(parent_pid or "").isdigit() and int(parent_pid) > 0
+
+    return (
+        user.get("name") == "root"
+        and str(user.get("id", "")) == "0"
+        and group.get("name") == "bitninja"
+        and effective_user.get("name") == "root"
+        and str(effective_user.get("id", "")) == "0"
+        and process.get("name") == "/usr/bin/python3.9"
+        and process.get("parent_name") == "/usr/bin/bash"
+        and process_pid_valid
+        and parent_pid_valid
+        and process.get("cwd") == "/opt/bitninja"
+    )
+
+
+
+def _is_expected_bitninja_dpkg_systemd_temp_cleanup(alert_json):
+    """Reconoce la limpieza temporal de dpkg durante la actualización de BitNinja.
+
+    Solo acepta la regla 10044, el agente webserver02.example.invalid, eventos
+    Who-Data deleted sobre los cuatro nombres temporales observados de las
+    unidades bitninja/bitninja-waf3 y la cadena root -> apt-get -> dpkg desde /.
+    La alerta Wazuh se conserva; esta función solo evita el correo. Cualquier
+    dato ausente o distinto opera fail-open.
+    """
+    if not isinstance(alert_json, dict):
+        return False
+
+    rule = alert_json.get("rule", {})
+    agent = alert_json.get("agent", {})
+    syscheck = alert_json.get("syscheck", {})
+    if not all(isinstance(item, dict) for item in (rule, agent, syscheck)):
+        return False
+
+    if (
+        str(rule.get("id", "")) != "10044"
+        or agent.get("name") != "webserver02.example.invalid"
+        or str(agent.get("ip", "")).strip() != "192.0.2.3"
+        or str(syscheck.get("mode", "")).lower() != "whodata"
+        or str(syscheck.get("event", "")).lower() != "deleted"
+        or re.fullmatch(
+            r"/etc/systemd/system/bitninja(?:-waf3)?\.service\.dpkg-(?:new|tmp)",
+            str(syscheck.get("path", "")),
+        ) is None
+    ):
+        return False
+
+    audit = syscheck.get("audit", {})
+    if not isinstance(audit, dict):
+        return False
+
+    user = audit.get("user", {})
+    group = audit.get("group", {})
+    process = audit.get("process", {})
+    effective_user = audit.get("effective_user", {})
+    if not all(
+        isinstance(item, dict)
+        for item in (user, group, process, effective_user)
+    ):
+        return False
+
+    process_pid = process.get("id")
+    parent_pid = process.get("ppid")
+    process_pid_valid = str(process_pid or "").isdigit() and int(process_pid) > 0
+    parent_pid_valid = str(parent_pid or "").isdigit() and int(parent_pid) > 0
+
+    return (
+        user.get("name") == "root"
+        and str(user.get("id", "")) == "0"
+        and group.get("name") == "root"
+        and effective_user.get("name") == "root"
+        and str(effective_user.get("id", "")) == "0"
         and process.get("name") == "/usr/bin/dpkg"
         and process.get("parent_name") == "/usr/bin/apt-get"
+        and process_pid_valid
+        and parent_pid_valid
+        and process.get("cwd") == "/"
     )
+
+
+def _is_expected_ns1_cpanel_nftables_smtp_cycle_update(alert_json):
+    """Fallback heredado para el evento nftables truncado de ns1.
+
+    Solo se utiliza cuando Wazuh no entrega el diff de las tablas y el cambio
+    queda representado por el cierre/newline del archivo. El filtro genérico
+    anterior cubre las reescrituras con diff completo; esta compatibilidad
+    conserva la transición histórica exacta y exige hashes, tamaños y
+    atribución Who-Data completos. No es la excepción primaria ni se amplía
+    a otros agentes o transiciones sin evidencia semántica.
+    """
+    if not isinstance(alert_json, dict):
+        return False
+
+    rule = alert_json.get("rule", {})
+    agent = alert_json.get("agent", {})
+    syscheck = alert_json.get("syscheck", {})
+    if not all(isinstance(item, dict) for item in (rule, agent, syscheck)):
+        return False
+
+    if (
+        str(rule.get("id", "")) != "10037"
+        or agent.get("name") != "dns01.example.invalid"
+        or str(agent.get("ip", "")) != "192.0.2.3"
+        or syscheck.get("path") != "/etc/sysconfig/nftables.conf"
+        or str(syscheck.get("mode", "")).lower() != "whodata"
+        or str(syscheck.get("event", "")).lower() != "modified"
+    ):
+        return False
+
+    audit = syscheck.get("audit", {})
+    if not isinstance(audit, dict):
+        return False
+
+    user = audit.get("user", {})
+    group = audit.get("group", {})
+    process = audit.get("process", {})
+    effective_user = audit.get("effective_user", {})
+    if not all(isinstance(item, dict) for item in (user, group, process, effective_user)):
+        return False
+
+    process_pid = process.get("id")
+    parent_pid = process.get("ppid")
+    if not (
+        user.get("name") == "root"
+        and str(user.get("id", "")) == "0"
+        and effective_user.get("name") == "root"
+        and str(effective_user.get("id", "")) == "0"
+        and str(process_pid or "").isdigit()
+        and int(process_pid) > 0
+        and str(parent_pid or "").isdigit()
+        and int(parent_pid) > 0
+    ):
+        return False
+
+    full_log = alert_json.get("full_log", "")
+    if not isinstance(full_log, str) or not full_log:
+        return False
+
+    transitions = (
+        {
+            "before_size": "3935",
+            "after_size": "2929",
+            "old_md5": "c4c19182fea60769ef07d20a0e463218",
+            "new_md5": "a56a0f61162e5c13ab9ed7cffdb60b28",
+            "old_sha1": "57b456102a996f17c3a76bb62ff32e693d2f5f7c",
+            "new_sha1": "52142fac34f5bc28a207f28608bebfcbddb40afc",
+            "old_sha256": "0086da6d852409501984376cedf892380e8986a334cc54981ad56a62bbf51f8e",
+            "new_sha256": "41dcf51f76b5376a586c378e0ae3d8f0716ee0425c6041c884f6441895a0a588",
+            "operation": "cpanel_delete",
+        },
+        {
+            "before_size": "2929",
+            "after_size": "3936",
+            "old_md5": "a56a0f61162e5c13ab9ed7cffdb60b28",
+            "new_md5": "be24b63bcbfc5e929b46a87ab20ab545",
+            "old_sha1": "52142fac34f5bc28a207f28608bebfcbddb40afc",
+            "new_sha1": "e33c4a54c98af42c24f0e8cd4b244184a3eacc47",
+            "old_sha256": "41dcf51f76b5376a586c378e0ae3d8f0716ee0425c6041c884f6441895a0a588",
+            "new_sha256": "3493b6998c93a720382497f74e5ca1d7789d90af5cabfa606d99dbf472905308",
+            "operation": "wazuh_restore",
+        },
+    )
+
+    for expected in transitions:
+        if str(syscheck.get("size_after", "")) != expected["after_size"]:
+            continue
+        if (
+            str(syscheck.get("md5_after", "")) != expected["new_md5"]
+            or str(syscheck.get("sha1_after", "")) != expected["new_sha1"]
+            or str(syscheck.get("sha256_after", "")) != expected["new_sha256"]
+        ):
+            continue
+
+        size_fragment = (
+            f"Size changed from '{expected['before_size']}' "
+            f"to '{expected['after_size']}'"
+        )
+        required_hashes = (
+            expected["old_md5"],
+            expected["new_md5"],
+            expected["old_sha1"],
+            expected["new_sha1"],
+            expected["old_sha256"],
+            expected["new_sha256"],
+        )
+        if size_fragment not in full_log or not all(
+            f"'{value}'" in full_log for value in required_hashes
+        ):
+            continue
+
+        diff = syscheck.get("diff")
+        if expected["operation"] == "cpanel_delete":
+            if not isinstance(diff, str):
+                continue
+            diff_lines = diff.replace("\r\n", "\n").replace("\r", "\n").splitlines()
+            if diff_lines != [
+                "103c103",
+                "< }",
+                "\\ No newline at end of file",
+                "---",
+                "> }",
+            ]:
+                continue
+
+            process_name = str(process.get("name", ""))
+            if not (
+                group.get("name") == "root"
+                and process_name == "/usr/local/cpanel/3rdparty/perl/542/bin/perl"
+                and process.get("parent_name") == process_name
+                and process.get("cwd") == "/"
+            ):
+                continue
+            return True
+
+        if diff not in (None, ""):
+            continue
+        if not (
+            group.get("name") == "wazuh"
+            and process.get("name") == "/var/ossec/bin/wazuh-syscheckd"
+            and process.get("parent_name") == "/usr/lib/systemd/systemd"
+            and str(parent_pid) == "1"
+            and process.get("cwd") == "/var/ossec"
+        ):
+            continue
+        return True
+
+    return False
+
+
+def _is_expected_csf_manual_allow_whostmgr_update(alert_json):
+    """Reconoce una sola alta manual de IP en CSF desde la interfaz WHM."""
+    if not isinstance(alert_json, dict):
+        return False
+
+    rule = alert_json.get("rule", {})
+    syscheck = alert_json.get("syscheck", {})
+    if (
+        not isinstance(rule, dict)
+        or str(rule.get("id", "")) != "10037"
+        or not isinstance(syscheck, dict)
+        or syscheck.get("path") != "/etc/csf/csf.allow"
+        or str(syscheck.get("mode", "")).lower() != "whodata"
+    ):
+        return False
+
+    diff = syscheck.get("diff")
+    if not isinstance(diff, str) or not diff.strip():
+        return False
+
+    # Unicamente una linea agregada; la IP repetida en el comentario debe
+    # ser identica a la IP autorizada. No se aceptan cambios ni borrados extra.
+    ipv4 = (
+        r"(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])"
+        r"(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}"
+    )
+    addition = re.fullmatch(
+        r"\d+a\d+\n>[ \t]*(?P<ip>" + ipv4 + r")"
+        r"[ \t]+# Manually allowed: (?P=ip)"
+        r"[ \t]+\((?P<geo>[A-Z]{2}/[^)\r\n]+)\)"
+        r"[ \t]+-[ \t]+"
+        r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[ \t]+"
+        r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[ \t]+"
+        r"(?:0[1-9]|[12][0-9]|3[01]| [1-9])[ \t]+"
+        r"(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9][ \t]+"
+        r"20[0-9]{2}",
+        diff.rstrip("\r\n"),
+    )
+    if not addition:
+        return False
+
+    audit = syscheck.get("audit", {})
+    if not isinstance(audit, dict):
+        return False
+
+    user = audit.get("user", {})
+    process = audit.get("process", {})
+    effective_user = audit.get("effective_user", {})
+    if not all(isinstance(item, dict) for item in (user, process, effective_user)):
+        return False
+
+    process_pid = process.get("id")
+    parent_pid = process.get("ppid")
+    process_pid_valid = str(process_pid or "").isdigit() and int(process_pid) > 0
+    parent_pid_valid = str(parent_pid or "").isdigit() and int(parent_pid) > 0
+
+    return (
+        user.get("name") == "root"
+        and str(user.get("id", "")) == "0"
+        and effective_user.get("name") == "root"
+        and str(effective_user.get("id", "")) == "0"
+        and re.fullmatch(
+            r"/usr/local/cpanel/3rdparty/perl/[0-9]+/bin/perl",
+            str(process.get("name", "")),
+        ) is not None
+        and process.get("parent_name") == "/usr/local/cpanel/cpsrvd"
+        and process_pid_valid
+        and parent_pid_valid
+        and process.get("cwd") == "/usr/local/cpanel/whostmgr/docroot"
+    )
+
+
+def _is_expected_sshd_pam_lock_cleanup(alert_json):
+    """Reconoce la eliminación de lockfiles transitorios de SSHD en PAM.
+
+    Es una excepción global de correo: no depende del agente, hostname,
+    grupos, modo FIM, identidad del proceso, hashes ni formato interno del
+    sufijo generado. La frontera es la regla de borrado 10043 y el basename
+    reservado sshd.lock (con o sin sufijo temporal en el mismo directorio).
+    """
+    if not isinstance(alert_json, dict):
+        return False
+
+    rule = alert_json.get("rule", {})
+    syscheck = alert_json.get("syscheck", {})
+    if (
+        not isinstance(rule, dict)
+        or str(rule.get("id", "")) != "10043"
+        or not isinstance(syscheck, dict)
+    ):
+        return False
+
+    path = str(syscheck.get("path", "")).strip()
+    if re.fullmatch(
+        r"/etc/pam\.d/sshd\.lock(?:-[A-Za-z0-9._-]+)?(?:;[0-9a-fA-F]{1,64})?",
+        path,
+    ) is None:
+        return False
+
+    # 10043 desciende de la regla nativa 553 (File deleted). Si el integrador
+    # recibe el campo event, no debe contradecir esa semántica.
+    event = str(syscheck.get("event", "")).strip().lower()
+    return not event or event == "deleted"
+
+
+def _is_expected_cpanel_exim_pam_temp_cleanup(alert_json):
+    """Reconoce la limpieza realtime de temporales hermanos de PAM/Exim de cPanel.
+
+    La ruta real de PAM (/etc/pam.d/exim) no se excluye. Solo se acepta el
+    artefacto temporal con sufijo hexadecimal observado, bajo la regla de
+    eliminación PAM 10043, en realtime y sin atribución Who-Data.
+    """
+    if not isinstance(alert_json, dict):
+        return False
+
+    rule = alert_json.get("rule", {})
+    syscheck = alert_json.get("syscheck", {})
+    if (
+        not isinstance(rule, dict)
+        or str(rule.get("id", "")) != "10043"
+        or not isinstance(syscheck, dict)
+        or str(syscheck.get("mode", "")).lower() != "realtime"
+        or re.fullmatch(
+            r"/etc/pam\.d/exim;[0-9a-f]{8}",
+            str(syscheck.get("path", "")),
+        ) is None
+        or "audit" in syscheck
+    ):
+        return False
+
+    # La regla 10043 hereda exclusivamente de 553 (File deleted). Algunos
+    # payloads no serializan syscheck.event; si viene, debe confirmar deleted.
+    event = str(syscheck.get("event", "")).strip().lower()
+    return not event or event == "deleted"
+
+
+def _is_expected_cpanel_nftables_smtp_restrictions_update(alert_json):
+    """Reconoce el bloque completo de SMTP Restrictions generado por cPanel.
+
+    La firma se basa en el contenido semantico de las dos tablas IPv4/IPv6,
+    no en el agente, IP, UID fijo, hashes, tamaño, numeros de linea ni
+    whitespace de indentacion. El UID del servicio SMTP se captura del propio
+    bloque y debe repetirse de forma consistente en las dos cadenas IPv4.
+
+    En modo scheduled se acepta solo la insercion completa sin auditoria.
+    En Who-Data se conservan las atribuciones conocidas: Perl de cPanel para
+    retirar el bloque y wazuh-syscheckd para restaurarlo. Un diff parcial,
+    una tabla adicional o cualquier regla distinta opera fail-open.
+    """
+    if not isinstance(alert_json, dict):
+        return False
+
+    rule = alert_json.get("rule", {})
+    syscheck = alert_json.get("syscheck", {})
+    if (
+        not isinstance(rule, dict)
+        or str(rule.get("id", "")) != "10037"
+        or not isinstance(syscheck, dict)
+        or syscheck.get("path") != "/etc/sysconfig/nftables.conf"
+        or str(syscheck.get("event", "")).lower() != "modified"
+    ):
+        return False
+
+    mode = str(syscheck.get("mode", "")).lower()
+    if mode not in ("scheduled", "whodata"):
+        return False
+
+    diff = syscheck.get("diff")
+    if not isinstance(diff, str) or not diff.strip():
+        return False
+
+    lines = diff.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    while lines and lines[-1] == "":
+        lines.pop()
+    while lines and lines[-1] == "\\ No newline at end of file":
+        lines.pop()
+
+    if len(lines) != 31:
+        return False
+
+    header = lines[0]
+    operation = None
+    if re.fullmatch(r"\d+a\d+,\d+", header):
+        match = re.fullmatch(r"\d+a(?P<first>\d+),(?P<last>\d+)", header)
+        if not match or int(match.group("last")) - int(match.group("first")) + 1 != 30:
+            return False
+        marker = "> "
+        operation = "add"
+    else:
+        match = re.fullmatch(r"(?P<first>\d+),(?P<last>\d+)d\d+", header)
+        if not match or int(match.group("last")) - int(match.group("first")) + 1 != 30:
+            return False
+        marker = "< "
+        operation = "delete"
+
+    if any(not line.startswith(marker) for line in lines[1:]):
+        return False
+
+    content = [line[2:].strip() for line in lines[1:]]
+    service_return = re.fullmatch(
+        r"tcp dport \{ 25, 465, 587 \} ip daddr 127\.0\.0\.1 meta skuid ([0-9]+) return",
+        content[4],
+    )
+    service_accept = re.fullmatch(
+        r"tcp dport \{ 25, 465, 587 \} ip daddr 127\.0\.0\.1 meta skuid ([0-9]+) accept",
+        content[12],
+    )
+    if not service_return or not service_accept:
+        return False
+
+    service_uid = service_return.group(1)
+    if (
+        service_uid != service_accept.group(1)
+        or not service_uid.isdigit()
+        or int(service_uid) < 1
+        or int(service_uid) > 4294967294
+        or str(int(service_uid)) != service_uid
+    ):
+        return False
+
+    expected_lines = [
+        "table ip cpanel_smtp_restrict {",
+        "chain output_nat {",
+        "type nat hook output priority dstnat; policy accept;",
+        "tcp dport { 25, 465, 587 } meta skuid 0 return",
+        f"tcp dport {{ 25, 465, 587 }} ip daddr 127.0.0.1 meta skuid {service_uid} return",
+        "tcp dport { 25, 465, 587 } meta skgid 12 return",
+        "tcp dport { 25, 465, 587 } redirect",
+        "}",
+        "",
+        "chain output_filter {",
+        "type filter hook output priority filter; policy accept;",
+        "tcp dport { 25, 465, 587 } meta skuid 0 accept",
+        f"tcp dport {{ 25, 465, 587 }} ip daddr 127.0.0.1 meta skuid {service_uid} accept",
+        "tcp dport { 25, 465, 587 } meta skgid 12 accept",
+        "}",
+        "}",
+        "table ip6 cpanel_smtp_restrict {",
+        "chain output_nat {",
+        "type nat hook output priority dstnat; policy accept;",
+        "tcp dport { 25, 465, 587 } meta skuid 0 return",
+        "tcp dport { 25, 465, 587 } meta skgid 12 return",
+        "tcp dport { 25, 465, 587 } redirect",
+        "}",
+        "",
+        "chain output_filter {",
+        "type filter hook output priority filter; policy accept;",
+        "tcp dport { 25, 465, 587 } meta skuid 0 accept",
+        "tcp dport { 25, 465, 587 } meta skgid 12 accept",
+        "}",
+        "}",
+    ]
+    if content != expected_lines:
+        return False
+
+    # El evento scheduled del caso operacional no trae Who-Data. Se acepta
+    # solo si cPanel incorpora las dos tablas completas, sin otros cambios.
+    if mode == "scheduled":
+        return operation == "add" and not syscheck.get("audit")
+
+    audit = syscheck.get("audit", {})
+    if not isinstance(audit, dict):
+        return False
+
+    user = audit.get("user", {})
+    group = audit.get("group", {})
+    process = audit.get("process", {})
+    effective_user = audit.get("effective_user", {})
+    if not all(
+        isinstance(item, dict)
+        for item in (user, group, process, effective_user)
+    ):
+        return False
+
+    process_pid = process.get("id")
+    parent_pid = process.get("ppid")
+    process_pid_valid = str(process_pid or "").isdigit() and int(process_pid) > 0
+    parent_pid_valid = str(parent_pid or "").isdigit() and int(parent_pid) > 0
+    common_root = (
+        user.get("name") == "root"
+        and str(user.get("id", "")) == "0"
+        and effective_user.get("name") == "root"
+        and str(effective_user.get("id", "")) == "0"
+        and process_pid_valid
+        and parent_pid_valid
+    )
+    if not common_root:
+        return False
+
+    if operation == "delete":
+        process_name = str(process.get("name", ""))
+        return (
+            group.get("name") == "root"
+            and re.fullmatch(
+                r"/usr/local/cpanel/3rdparty/perl/[0-9]+/bin/perl",
+                process_name,
+            ) is not None
+            and process.get("parent_name") == process_name
+            and process.get("cwd") == "/"
+        )
+
+    return (
+        operation == "add"
+        and group.get("name") == "wazuh"
+        and process.get("name") == "/var/ossec/bin/wazuh-syscheckd"
+        and process.get("parent_name") == "/usr/lib/systemd/systemd"
+        and str(parent_pid) == "1"
+        and process.get("cwd") == "/var/ossec"
+    )
+
+
+def _is_expected_wup_guest_agent_authorized_keys_sync(alert_json):
+    """Suprime solo la sincronizacion de claves SSH de Google Guest Agent en cpanel01.
+
+    La alerta FIM se conserva. La excepcion se limita al usuario operator, a su
+    authorized_keys y a la cadena de proceso exacta observada en esa VM.
+    """
+    if not isinstance(alert_json, dict):
+        return False
+
+    rule = alert_json.get("rule", {})
+    agent = alert_json.get("agent", {})
+    syscheck = alert_json.get("syscheck", {})
+    if not all(isinstance(item, dict) for item in (rule, agent, syscheck)):
+        return False
+
+    rule_id = str(rule.get("id", ""))
+    expected_events = {"10048": "modified", "10049": "deleted"}
+    # Los eventos historicos no traian diff. Si una futura alerta incluye
+    # contenido, conservar el correo para revisar las claves agregadas o quitadas.
+    diff = syscheck.get("diff")
+    if isinstance(diff, str) and diff.strip():
+        return False
+    if diff not in (None, "") and not isinstance(diff, str):
+        return False
+    if (
+        agent.get("name") != "cpanel01.example.invalid"
+        or str(agent.get("ip", "")) != "192.0.2.22"
+        or rule_id not in expected_events
+        or syscheck.get("path") != "/home/operator/.ssh/authorized_keys"
+        or str(syscheck.get("mode", "")).lower() != "whodata"
+        or str(syscheck.get("event", "")).lower() != expected_events[rule_id]
+    ):
+        return False
+
+    audit = syscheck.get("audit", {})
+    if not isinstance(audit, dict):
+        return False
+
+    user = audit.get("user", {})
+    group = audit.get("group", {})
+    process = audit.get("process", {})
+    effective_user = audit.get("effective_user", {})
+    if not all(
+        isinstance(item, dict)
+        for item in (user, group, process, effective_user)
+    ):
+        return False
+
+    process_pid = process.get("id")
+    parent_pid = process.get("ppid")
+    process_pid_valid = str(process_pid or "").isdigit() and int(process_pid) > 0
+
+    return (
+        user.get("name") == "root"
+        and str(user.get("id", "")) == "0"
+        and group.get("name") == "root"
+        and effective_user.get("name") == "root"
+        and str(effective_user.get("id", "")) == "0"
+        and process.get("name") == "/usr/bin/google_guest_agent"
+        and process.get("parent_name") == "/usr/lib/systemd/systemd"
+        and str(parent_pid) == "1"
+        and process_pid_valid
+        and process.get("cwd") == "/"
+    )
+
+
+def _wup_allowed_read_path(path):
+    """Permite solo arboles de configuracion y logs revisados en cpanel01."""
+    if not isinstance(path, str) or not path.startswith("/"):
+        return False
+
+    allowed_exact = {
+        "/etc/apache2",
+        "/etc/apache2/conf",
+        "/etc/apache2/conf.d",
+        "/etc/apache2/conf.modules.d",
+        "/etc/nginx",
+        "/var/cpanel/templates",
+    }
+    allowed_prefixes = (
+        "/etc/apache2/conf/",
+        "/etc/apache2/conf.d/",
+        "/etc/apache2/conf.modules.d/",
+        "/etc/apache2/logs/",
+        "/etc/nginx/",
+        "/var/cpanel/templates/",
+        "/home/wupcl/public_html/",
+    )
+    return path in allowed_exact or path.startswith(allowed_prefixes)
+
+
+def _wup_classify_allowed_sudo_command(command):
+    """Devuelve la clase de una operacion conocida; None mantiene el correo."""
+    if not isinstance(command, str):
+        return None
+
+    command = command.strip()
+    if not command or "\n" in command or "\r" in command:
+        return None
+
+    # Busquedas de diagnostico: grep solo puede leer rutas conocidas de
+    # configuracion/logs; no se aceptan archivos relativos ni rutas sensibles.
+    try:
+        argv = shlex.split(command, posix=True)
+    except ValueError:
+        argv = []
+
+    if argv and argv[0] == "/usr/bin/grep":
+        # Dos comandos historicos tenian el patron con espacios sin comillas.
+        # Se aceptan solo las variantes exactas sobre error_log.
+        if re.fullmatch(
+            r"/usr/bin/grep -a Nov 12 (?:19:0|18:3|1\[78\]:) /etc/apache2/logs/error_log",
+            command,
+        ):
+            return "Apache error_log diagnostic search"
+
+        if re.fullmatch(
+            r"/usr/bin/grep -aiE larger than(?:\\?\|)content-length"
+            r"(?:\\?\|)LimitRequestBody(?:\\?\|)request body "
+            r"/etc/apache2/logs/error_log",
+            command,
+        ):
+            return "Apache error_log request-size diagnostic search"
+
+        # Los flags usados en los eventos revisados no consumen argumentos.
+        index = 1
+        while index < len(argv) and argv[index].startswith("-") and argv[index] != "-":
+            if re.fullmatch(r"-[ainhrEcl]+", argv[index]) is None:
+                return None
+            index += 1
+
+        # Primer argumento no-opcion = patron; el resto deben ser rutas
+        # absolutas aprobadas. Cualquier ruta relativa o fuera de alcance
+        # conserva el correo de seguridad.
+        if index >= len(argv) - 1:
+            return None
+        pattern = argv[index]
+        normalized_pattern = pattern.replace("\\\\|", "|").replace("\\|", "|")
+        approved_patterns = {
+            "proxy_read_timeout|proxy_send_timeout|client_body_timeout",
+            "client_max_body_size",
+            "SecRequestBody",
+            "modsec2.user.conf",
+            "LimitRequestBody|SecRequestBodyLimit",
+            "LimitRequestBody|SecRequestBody",
+            r"^\s*(LimitRequestBody|SecRequestBodyLimit|SecRequestBodyNoFilesLimit|FcgidMaxRequestLen|ProxyTimeout|Timeout|RequestReadTimeout)",
+            "async-upload",
+            "async-upload|modsec|body|w-meet",
+        }
+        if normalized_pattern not in approved_patterns:
+            return None
+
+        paths = argv[index + 1:]
+        if paths and all(_wup_allowed_read_path(item) for item in paths):
+            return "read-only grep in approved Apache/Nginx/cPanel paths"
+        return None
+
+    # Pruebas de configuracion y operaciones de servicio observadas.
+    exact_commands = {
+        ("/usr/sbin/nginx", "-t"): "Nginx configuration test",
+        ("/usr/local/cpanel/scripts/ea-nginx", "config", "--global"):
+            "cPanel EA-Nginx global configuration operation",
+        ("/usr/sbin/apachectl", "configtest"): "Apache configuration test",
+        ("/scripts/restartsrv_httpd",): "cPanel Apache service restart",
+        ("/usr/bin/tail", "-5", "/etc/apache2/logs/modsec_audit.log"):
+            "ModSecurity audit log inspection",
+        ("/usr/bin/ls", "/etc/apache2/logs/domlogs/"):
+            "Apache domain-log directory inspection",
+        ("/usr/bin/cat", "/etc/apache2/conf.d/modsec2.user.conf"):
+            "ModSecurity configuration inspection",
+    }
+    command_key = tuple(argv)
+    if command_key in exact_commands:
+        return exact_commands[command_key]
+
+    # Backups exactos de los dos archivos de configuracion revisados.
+    if (
+        len(argv) == 4
+        and argv[0] == "/usr/bin/cp"
+        and argv[1] == "-a"
+        and argv[2] == "/etc/nginx/ea-nginx/settings.json"
+        and re.fullmatch(
+            r"/etc/nginx/ea-nginx/settings\.json\.bak-[0-9]{12}",
+            argv[3],
+        )
+    ):
+        return "EA-Nginx settings backup"
+
+    if (
+        len(argv) == 4
+        and argv[0] == "/usr/bin/cp"
+        and argv[1] == "-a"
+        and argv[2] == "/etc/apache2/conf.d/modsec/modsec2.user.conf"
+        and re.fullmatch(
+            r"/etc/apache2/conf\.d/modsec/modsec2\.user\.conf\.bak-[0-9]{12}",
+            argv[3],
+        )
+    ):
+        return "ModSecurity configuration backup"
+
+    # Un unico cambio conocido: client_max_body_size 128m -> 550m.
+    # No se permiten otros sed, otros valores ni otros archivos.
+    if re.fullmatch(
+        r'/usr/bin/sed -i s/"client_max_body_size"\s*:\s*"128m"/'
+        r'"client_max_body_size"\s*:\s*"550m"/ '
+        r"/etc/nginx/ea-nginx/settings\.json",
+        command,
+    ):
+        return "EA-Nginx client_max_body_size adjustment"
+
+    # Intencionalmente no se incluye tee, editores, shell, interpretes,
+    # chmod/chown/rm, herramientas de red ni otros comandos de escritura.
+    return None
+
+
+def _get_expected_wup_support_sudo_operation(alert_json):
+    """Identifica solo comandos allowlisted de operator en la VM cpanel01."""
+    if not isinstance(alert_json, dict):
+        return None
+
+    rule = alert_json.get("rule", {})
+    agent = alert_json.get("agent", {})
+    if (
+        not isinstance(rule, dict)
+        or not isinstance(agent, dict)
+        or str(rule.get("id", "")) != "10005"
+        or agent.get("name") != "cpanel01.example.invalid"
+        or str(agent.get("ip", "")) != "192.0.2.22"
+    ):
+        return None
+
+    full_log = alert_json.get("full_log", "")
+    if not isinstance(full_log, str):
+        return None
+
+    sudo_match = re.search(
+        r"\bsudo\[\d+\]:\s+operator\s*:\s+"
+        r"TTY=pts/[0-9]+\s*;\s*"
+        r"PWD=/home/operator\s*;\s*"
+        r"USER=root\s*;\s*"
+        r"COMMAND=(?P<command>[^\r\n]+)$",
+        full_log.strip(),
+    )
+    if not sudo_match:
+        return None
+
+    return _wup_classify_allowed_sudo_command(sudo_match.group("command"))
+
+
+def _log_expected_wup_sudo_and_exit(alert_json, operation):
+    """Audita la supresion del correo para una operacion aprobada de operator."""
+    agent = alert_json.get("agent", {})
+    rule = alert_json.get("rule", {})
+    try:
+        with open("/var/ossec/logs/integrations.log", "a", encoding="utf-8") as logf:
+            logf.write(
+                "INFO custom-orangebox-email: approved third-party admin operation; "
+                "mail suppressed, Wazuh alert retained "
+                f"agent={agent.get('name', 'unknown')} "
+                f"rule={rule.get('id', 'unknown')} "
+                f"operation={operation}\n"
+            )
+    except OSError:
+        pass
+    sys.exit(0)
+
+
+def _log_expected_fim_and_exit(alert_json, reason):
+    """Registra la supresion de correo sin alterar la alerta almacenada en Wazuh."""
+    syscheck = alert_json.get("syscheck", {})
+    audit = syscheck.get("audit", {}) if isinstance(syscheck, dict) else {}
+    process = audit.get("process", {}) if isinstance(audit, dict) else {}
+    agent = alert_json.get("agent", {})
+    rule = alert_json.get("rule", {})
+    try:
+        with open("/var/ossec/logs/integrations.log", "a", encoding="utf-8") as logf:
+            logf.write(
+                "INFO custom-orangebox-email: "
+                f"{reason}; mail suppressed, Wazuh alert retained "
+                f"agent={agent.get('name', 'unknown')} "
+                f"rule={rule.get('id', 'unknown')} "
+                f"path={syscheck.get('path', 'unknown')} "
+                f"process={process.get('name', 'unknown')}\n"
+            )
+    except OSError:
+        pass
+    sys.exit(0)
 
 
 # ============================================================
@@ -216,7 +2940,7 @@ STATE_DIR = "/var/ossec/logs/orangebox_email_state"
 SSH_STATE_FILE = os.path.join(STATE_DIR, "ssh_notifications.json")
 
 # Destinatario obligatorio de todas las alertas.
-DEFAULT_ALERT_RECIPIENT = "soporte@example.com"
+DEFAULT_ALERT_RECIPIENT = "operator@example.com"
 
 # Identifica el evento sintético y la ruta donde el detector guarda su detalle completo.
 VULNERABILITY_EVENT_TYPE = "orangebox_vulnerability_alert"
@@ -227,11 +2951,11 @@ VULNERABILITY_DETAILS_DIR = "/var/ossec/logs/vulnerability-alerts/details"
 # ALERTAS POR GRUPO / CLIENTE
 # ============================================================
 #
-# soporte@example.com SIEMPRE recibe las alertas.
+# operator@example.com SIEMPRE recibe las alertas.
 # Estas opciones solamente controlan destinatarios adicionales.
 #
 # La comparacion de grupos es CASE-INSENSITIVE:
-#   CLIENTE_01 == CLIENTE_01 == cliente_01
+#   CLIENTE_03 == CLIENTE_03 == CLIENTE_03
 #
 # Para agregar un cliente nuevo solamente hay que agregar una entrada
 # aqui. No es necesario modificar ninguna otra parte del script.
@@ -241,13 +2965,53 @@ VULNERABILITY_DETAILS_DIR = "/var/ossec/logs/vulnerability-alerts/details"
 # ============================================================
 
 CLIENT_GROUPS = {
-    "CLIENTE_01": {"enabled": 0, "emails": ["cliente01@example.com"]},
-    "CLIENTE_02": {"enabled": 0, "emails": ["cliente02@example.com"]},
-    "CLIENTE_03": {"enabled": 0, "emails": ["cliente03@example.com"]},
-    "CLIENTE_04": {"enabled": 0, "emails": ["cliente04@example.com"]},
-    "CLIENTE_05": {"enabled": 0, "emails": ["cliente05@example.com"]},
-    "CLIENTE_06": {"enabled": 0, "emails": ["cliente06@example.com"]},
-    "ORANGEBOX": {"enabled": 0, "emails": []},
+    "CLIENTE_01": {
+        "enabled": 0,
+        "emails": [
+            "cliente01@example.com",
+        ],
+    },
+
+    "CLIENTE_02": {
+        "enabled": 0,
+        "emails": [
+            "cliente02@example.com",
+            "cliente02-alt@example.com",
+        ],
+    },
+
+    "CLIENTE_03": {
+        "enabled": 0,
+        "emails": [
+            "cliente03@example.com",
+        ],
+    },
+
+    "CLIENTE_04": {
+        "enabled": 1,
+        "emails": [
+            "cliente04@example.com",
+        ],
+    },
+
+    "CLIENTE_05": {
+        "enabled": 0,
+        "emails": [
+            "cliente05@example.com",
+        ],
+    },
+
+    "CLIENTE_06": {
+        "enabled": 0,
+        "emails": [
+            "cliente06@example.com",
+        ],
+    },
+
+    "ORANGEBOX": {
+        "enabled": 0,
+        "emails": [],
+    },
 }
 
 
@@ -316,9 +3080,18 @@ IMMEDIATE_RULE_GROUP = "ORANGEBOX_IMMEDIATE"
 # Estas reglas siguen generando la alerta Wazuh.
 # Solamente se evita el correo de la integracion.
 #
+# 10051 = correlacion de sondeos PHP2Shell/PEAR repetidos desde una IP no IOC.
+#         Conserva nivel 12 y firewall-drop local por 24 horas; solo omite el correo.
+# 10055 = URL larga con wrapper unix y callback HTTP/OAST.
+#         Conserva nivel 14 y firewall-drop; solo omite el correo individual.
+# 10059 = enumeracion automatizada de PHP bajo wp-content/uploads.
+#         Conserva nivel 14 y Active Response; solo omite el correo individual.
 # 10455 = posible DDoS distribuido.
 #
 NO_EMAIL_RULES = {
+    "10051",
+    "10055",
+    "10059",
     "10455",
 }
 
@@ -539,6 +3312,23 @@ def extract_agent_groups(alert_json):
     if result:
         return result
     return get_agent_groups_from_manager(agent.get("id", ""))
+
+
+def _is_cloudlatam_managed_agent(alert_json):
+    """True solo para agentes miembros de los grupos funcionales cpanel o DNS.
+
+    extract_agent_groups usa agent.groups cuando viene en la alerta y consulta
+    agent_groups -s -i como fallback. Si el grupo no puede resolverse, no se
+    aplica ninguna excepcion de CLIENTE_03 (fail-open).
+    """
+    if not isinstance(alert_json, dict):
+        return False
+
+    groups = extract_agent_groups(alert_json)
+    if not isinstance(groups, list):
+        return False
+
+    return any(str(group).strip().upper() in ("CPANEL", "DNS") for group in groups)
 
 
 def build_recipients(default_recipient, agent_groups):
@@ -1383,67 +4173,188 @@ rule_level = safe_int(
     alert_json.get("rule", {}).get("level", 0)
 )
 
-# Barrera de correo independiente de la prioridad de las reglas:
-# solo suprime reescrituras GCP de /etc/hosts con diff completo e identidad
-# semantica intacta. La alerta sigue en alerts.json y en el indexer.
-# Los datos incompletos o cualquier cambio real operan fail-open.
+# Excepcion global para cambios aislados de la entrada dinamica Google Hostname
+# y para las reescrituras semanticas conocidas de /etc/hosts.
+# La funcion valida la ruta, la regla y el contenido; no depende del grupo DNS.
 if _is_expected_google_hosts_rewrite(alert_json):
-    _syscheck = alert_json.get("syscheck", {})
-    _audit = _syscheck.get("audit", {}) if isinstance(_syscheck, dict) else {}
-    _process = _audit.get("process", {}) if isinstance(_audit, dict) else {}
-    _agent = alert_json.get("agent", {})
-    try:
-        with open("/var/ossec/logs/integrations.log", "a", encoding="utf-8") as logf:
-            logf.write(
-                "INFO custom-orangebox-email: GCP /etc/hosts rewrite; "
-                "mail suppressed, Wazuh alert retained "
-                f"agent={_agent.get('name', 'unknown')} "
-                f"process={_process.get('name', 'unknown')}\n"
-            )
-    except OSError:
-        pass
-    sys.exit(0)
+    _log_expected_fim_and_exit(
+        alert_json,
+        "expected Google Cloud /etc/hosts managed hostname entry change",
+    )
 
-# EXCEPCION FIM: enlace de habilitacion de lvestats en CloudLinux.
-# Solo coincide con 10044 + ruta exacta + deleted + scheduled.
-# Se conserva el evento en Wazuh; esta excepcion afecta unicamente al correo.
-if _is_expected_lvestats_enablement_link_deletion(alert_json):
-    _agent = alert_json.get("agent", {})
-    _syscheck = alert_json.get("syscheck", {})
-    try:
-        with open("/var/ossec/logs/integrations.log", "a", encoding="utf-8") as logf:
-            logf.write(
-                "INFO custom-orangebox-email: CloudLinux lvestats enablement "
-                "symlink deletion; mail suppressed, Wazuh alert retained "
-                f"agent={_agent.get('name', 'unknown')} "
-                f"path={_syscheck.get('path', 'unknown')} "
-                f"mode={_syscheck.get('mode', 'unknown')}\n"
-            )
-    except OSError:
-        pass
-    sys.exit(0)
+# Comparacion semantica global de reescrituras Google Cloud en /etc/hosts.
+# No depende de letras del diff, rangos de linea, orden ni formato de espacios.
+if _is_google_hosts_semantic_noop(alert_json):
+    _log_expected_fim_and_exit(
+        alert_json,
+        "Google Cloud /etc/hosts rewrite without semantic mapping changes",
+    )
 
-# EXCEPCION FIM: limpieza de temporales dpkg de BitNinja.
-# Requiere regla/ruta/evento/modo y cadena auditada root -> apt-get -> dpkg.
-# Solo suprime el correo; la alerta original permanece en Wazuh.
-if _is_expected_dpkg_bitninja_tempfile_cleanup(alert_json):
-    _agent = alert_json.get("agent", {})
-    _syscheck = alert_json.get("syscheck", {})
-    _audit = _syscheck.get("audit", {})
-    _process = _audit.get("process", {}) if isinstance(_audit, dict) else {}
-    try:
-        with open("/var/ossec/logs/integrations.log", "a", encoding="utf-8") as logf:
-            logf.write(
-                "INFO custom-orangebox-email: BitNinja dpkg temporary-file "
-                "cleanup; mail suppressed, Wazuh alert retained "
-                f"agent={_agent.get('name', 'unknown')} "
-                f"path={_syscheck.get('path', 'unknown')} "
-                f"process={_process.get('name', 'unknown')} "
-                f"parent={_process.get('parent_name', 'unknown')}\\n"
-            )
-    except OSError:
-        pass
-    sys.exit(0)
+# Reescritura atomica de /etc/hosts sin diff utilizable. La validacion no
+# depende del hostname, IP ni grupo: aplica a cualquier agente que cumpla
+# exactamente los criterios FIM del helper.
+if _is_expected_google_hosts_atomic_rewrite_without_diff(alert_json):
+    _log_expected_fim_and_exit(
+        alert_json,
+        "Google Cloud /etc/hosts no-diff atomic rewrite (email suppressed; Wazuh alert retained)",
+    )
+
+# La recreacion de google_sudoers es una excepcion global basada en el
+# contenido final conocido; no depende de hostname, IP ni grupo del agente.
+if _is_expected_google_sudoers_recreation(alert_json):
+    _sudoers_size_after = str(
+        alert_json.get("syscheck", {}).get("size_after", "")
+    ).strip()
+    _sudoers_state = (
+        "transient empty-file state"
+        if _sudoers_size_after == "0"
+        else "canonical policy restoration"
+    )
+    _log_expected_fim_and_exit(
+        alert_json,
+        f"expected Google Cloud Guest Agent google_sudoers {_sudoers_state}",
+    )
+
+# Excepcion global FIM: eliminacion de unidades systemd .service.
+# No depende del agente, grupo o modo FIM; la alerta 10044 permanece en Wazuh.
+if _is_expected_systemd_service_unit_deletion(alert_json):
+    _log_expected_fim_and_exit(
+        alert_json,
+        "systemd .service unit deletion (mail suppressed; Wazuh alert retained)",
+    )
+
+# Excepcion global para lockfiles transitorios de SSHD bajo /etc/pam.d.
+# Se aplica a cualquier agente y modo FIM; solo al borrado de sshd.lock*.
+if _is_expected_sshd_pam_lock_cleanup(alert_json):
+    _log_expected_fim_and_exit(
+        alert_json,
+        "temporary SSHD PAM lockfile deletion (mail suppressed; Wazuh alert retained)",
+    )
+
+# Las restantes excepciones FIM operacionales siguen limitadas a agentes
+# administrados por CLIENTE_03 (grupos efectivos cpanel o DNS).
+_cloudlatam_fim_exception_scope = (
+    rule_id in {"10034", "10035", "10036", "10037", "10043", "10044", "10045"}
+    and _is_cloudlatam_managed_agent(alert_json)
+)
+if _cloudlatam_fim_exception_scope:
+    # Insercion aislada de la identidad Google Hostname del propio agente.
+    if _is_expected_google_hosts_hostname_addition(alert_json):
+        _log_expected_fim_and_exit(alert_json, "expected Google Cloud hostname entry added by root sed")
+
+    # JetApps reprograma su cron automatico conservando intacto el comando.
+    if _is_expected_jetapps_cron_reschedule(alert_json):
+        _log_expected_fim_and_exit(alert_json, "expected JetApps automatic update cron reschedule")
+
+    # Tareas rutinarias de Imunify360 y CloudLinux/Xray.
+    if _is_expected_imunify360_cron_update(alert_json):
+        _log_expected_fim_and_exit(alert_json, "expected Imunify360 watchdog cron splay update")
+
+    if _is_expected_imunify_agent_proxy_symlink_cleanup(alert_json):
+        _log_expected_fim_and_exit(alert_json, "expected scheduled Imunify agent proxy wants-link cleanup")
+
+    if _is_expected_imunify_cron_cleanup(alert_json):
+        _log_expected_fim_and_exit(alert_json, "expected Imunify360 WAF/WebShield cron cleanup")
+
+    if _is_expected_cloudlinux_xray_cron_reschedule(alert_json):
+        _log_expected_fim_and_exit(alert_json, "expected CloudLinux Xray advice cron reschedule")
+
+    if _is_expected_imunify_csf_allow_temp_churn(alert_json):
+        _log_expected_fim_and_exit(alert_json, "expected Imunify360 CSF allow staging-file update")
+
+    if _is_expected_imunify_csf_pignore_newline(alert_json):
+        _log_expected_fim_and_exit(alert_json, "expected Imunify360 CSF pignore trailing newline update")
+
+    if _is_expected_csf_allow_reorder(alert_json):
+        _log_expected_fim_and_exit(alert_json, "expected CSF allow entry reorder without content change")
+
+    # La migracion conocida de Imunify360 a nice/ionice se mantiene visible
+    # en Wazuh, pero no genera correo. La validacion exige el diff completo.
+    if _is_expected_imunify_manual_handler_update(alert_json):
+        _agent = alert_json.get("agent", {})
+        try:
+            with open("/var/ossec/logs/integrations.log", "a", encoding="utf-8") as logf:
+                logf.write(
+                    "INFO custom-orangebox-email: expected Imunify360 "
+                    "/etc/cron.d/imunify-manual-handler update; "
+                    "mail suppressed, Wazuh alert retained "
+                    f"agent={_agent.get('name', 'unknown')}\n"
+                )
+        except OSError:
+            pass
+        sys.exit(0)
+
+# Politica especial para la VM cpanel01.example.invalid, administrada por un tercero.
+# Se reduce correo solo para Google Guest Agent sincronizando authorized_keys
+# y comandos de operator enumerados abajo. Alertas y telemetria siguen en Wazuh.
+# No se filtran exitos de SSH (10001), cambios de claves por otros procesos
+# ni operaciones sudo fuera de la allowlist.
+if _is_expected_wup_guest_agent_authorized_keys_sync(alert_json):
+    _log_expected_fim_and_exit(alert_json, "expected Google Guest Agent authorized_keys sync on cpanel01.example.invalid")
+
+_wup_sudo_operation = _get_expected_wup_support_sudo_operation(alert_json)
+if _wup_sudo_operation:
+    _log_expected_wup_sudo_and_exit(alert_json, _wup_sudo_operation)
+
+if _cloudlatam_fim_exception_scope:
+    # Excepciones adicionales para tareas automatizadas de cPanel.
+    # Todas afectan solamente el correo; Wazuh conserva los eventos FIM originales.
+    if _is_expected_cpanel_analytics_cron_churn(alert_json):
+        _log_expected_fim_and_exit(alert_json, "expected cPanel Analytics cron reschedule")
+
+    if _is_expected_cpanel_analytics_lock_cleanup(alert_json):
+        _log_expected_fim_and_exit(alert_json, "expected cPanel Analytics lockfile cleanup")
+
+    if _is_expected_cpanel_comet_runtime_churn(alert_json):
+        _log_expected_fim_and_exit(alert_json, "expected cPanel Comet cron/systemd runtime churn")
+
+    if _is_expected_socialbee_timer_cleanup(alert_json):
+        _log_expected_fim_and_exit(alert_json, "expected cPanel SocialBee initialization timer cleanup")
+
+    # cPanel Analytics y los timers de plugins también operan en realtime sin Who-Data.
+    # Las funciones solo aceptan el diff/path exacto esperado.
+
+
+    # Una unica alta de IP en csf.allow realizada desde WHM por el plugin CSF.
+    # Se conserva la alerta FIM; solo se omite el correo de esta operacion exacta.
+    # cPanel retira temporales de /etc/pam.d/exim con sufijo hexadecimal.
+    # La regla 10043 y el modo realtime mantienen la excepción acotada al borrado
+    # del temporal; el archivo PAM efectivo /etc/pam.d/exim sigue protegido.
+    if _is_expected_cpanel_exim_pam_temp_cleanup(alert_json):
+        _log_expected_fim_and_exit(alert_json, "expected cPanel Exim PAM temporary-file cleanup")
+
+    # Reescritura exacta de las tablas SMTP Restrictions de cPanel en nftables.conf.
+    if _is_expected_cpanel_nftables_smtp_restrictions_update(alert_json):
+        _log_expected_fim_and_exit(alert_json, "expected cPanel SMTP restrictions nftables rewrite")
+
+    # Compatibilidad para el unico evento legacy donde FIM solo entrego
+    # un cambio de newline; exige la transicion completa de hashes y Who-Data.
+    if _is_expected_ns1_cpanel_nftables_smtp_cycle_update(alert_json):
+        _log_expected_fim_and_exit(alert_json, "expected legacy cPanel SMTP restrictions nftables cycle")
+
+    if _is_expected_csf_manual_allow_whostmgr_update(alert_json):
+        _log_expected_fim_and_exit(alert_json, "expected manual CSF allow from WHM")
+
+    # Actualizacion automatizada y acotada de la unidad systemd de BitNinja.
+    # Solo suprime el correo para el evento Who-Data exacto documentado; Wazuh
+    # conserva la alerta 10034 y cualquier otra modificacion sigue notificandose.
+    if _is_expected_bitninja_systemd_update_webserver02(alert_json):
+        _log_expected_fim_and_exit(alert_json, "expected BitNinja 2026 unit update on webserver02.example.invalid")
+
+    # dpkg limpia los archivos temporales .dpkg-new/.dpkg-tmp al finalizar la
+    # actualización de BitNinja. Solo se suprimen los cuatro paths y la cadena
+    # Who-Data exactos del agente; las eliminaciones reales siguen notificándose.
+    if _is_expected_bitninja_dpkg_systemd_temp_cleanup(alert_json):
+        _log_expected_fim_and_exit(alert_json, "expected BitNinja dpkg systemd temporary-file cleanup")
+
+    if _is_expected_bitninja_systemd_update(alert_json):
+        _log_expected_fim_and_exit(alert_json, "expected BitNinja systemd unit update")
+
+if _is_expected_inventory_fwupd_refresh_discovery(alert_json):
+    _log_expected_inventory_and_exit(
+        alert_json,
+        "expected pre-existing locked fwupd-refresh service account first seen by syscollector",
+    )
 
 description = alert_json.get(
     "rule", {}
@@ -2635,17 +5546,66 @@ if is_blocked_alert:
         location_detail = "no aplica"
         selector_detail = "No coincide con ningún selector rules_id, rules_group o level"
 
+    # Tabla interna de una sola columna: evita anchos porcentuales,
+    # desplazamientos por margin-left y elementos inline-block que Gmail
+    # Android puede interpretar como una fila demasiado ancha.
     blocked_ip_html = f"""
                             <tr class="ob-detail-row">
                                 <td colspan="2" style="padding:8px 10px;
                                     border-bottom:1px solid #cbd5e1;
                                     color:#0f172a;font-size:12px;line-height:1.45;
-                                    overflow-wrap:anywhere;">
-                                    <strong style="display:inline-block;width:170px;max-width:40%;box-sizing:border-box;vertical-align:top;padding-right:12px;color:#334155;">Active Response:</strong>
-                                    <span style="display:inline-block;width:58%;vertical-align:top;font-weight:700;overflow-wrap:anywhere;">{esc(source_ip or 'IP no disponible en el evento')}</span>
-                                    <span style="display:inline-block;width:58%;margin-left:170px;vertical-align:top;overflow-wrap:anywhere;">{esc(status_detail)}</span>
-                                    <span style="display:inline-block;width:58%;margin-left:170px;vertical-align:top;overflow-wrap:anywhere;">Acción: firewall-drop<br>Tiempo: {esc(timeout_label)}<br>Ejecución en: {esc(location_detail)}</span>
-                                    <span style="display:inline-block;width:58%;margin-left:170px;vertical-align:top;font-size:11px;color:#475569;overflow-wrap:anywhere;">Selector: {esc(selector_detail)}</span>
+                                    overflow-wrap:break-word;word-wrap:break-word;">
+                                    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"
+                                           style="width:100%;max-width:100%;table-layout:fixed;border-collapse:collapse;">
+                                        <tr>
+                                            <td style="padding:0 0 5px;color:#334155;font-weight:700;font-size:12px;
+                                                       line-height:17px;white-space:normal;word-break:break-word;">
+                                                Active Response
+                                            </td>
+                                        </tr>
+                                        <tr>
+                                            <td style="padding:0 0 8px;color:#0f172a;font-weight:700;font-size:13px;
+                                                       line-height:18px;white-space:normal;word-break:break-all;">
+                                                {esc(source_ip or 'IP no disponible en el evento')}
+                                            </td>
+                                        </tr>
+                                        <tr>
+                                            <td style="padding:0 0 2px;color:#475569;font-weight:700;font-size:11px;
+                                                       line-height:15px;">
+                                                Estado
+                                            </td>
+                                        </tr>
+                                        <tr>
+                                            <td style="padding:0 0 7px;color:#0f172a;font-size:12px;line-height:17px;
+                                                       white-space:normal;word-break:break-word;">
+                                                {esc(status_detail)}
+                                            </td>
+                                        </tr>
+                                        <tr>
+                                            <td style="padding:0 0 2px;color:#475569;font-weight:700;font-size:11px;
+                                                       line-height:15px;">
+                                                Acción / tiempo / ejecución
+                                            </td>
+                                        </tr>
+                                        <tr>
+                                            <td style="padding:0 0 7px;color:#0f172a;font-size:12px;line-height:17px;
+                                                       white-space:normal;word-break:break-word;">
+                                                firewall-drop · {esc(timeout_label)} · {esc(location_detail)}
+                                            </td>
+                                        </tr>
+                                        <tr>
+                                            <td style="padding:0 0 2px;color:#475569;font-weight:700;font-size:11px;
+                                                       line-height:15px;">
+                                                Selector
+                                            </td>
+                                        </tr>
+                                        <tr>
+                                            <td style="padding:0;color:#475569;font-size:11px;line-height:16px;
+                                                       white-space:normal;word-break:break-all;">
+                                                {esc(selector_detail)}
+                                            </td>
+                                        </tr>
+                                    </table>
                                 </td>
                             </tr>
                             """
@@ -2662,46 +5622,13 @@ html_template = f"""<!DOCTYPE html>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="x-apple-disable-message-reformatting">
     <style>
-        /* ORANGEBOX RESPONSIVE EMAIL LAYOUT
-           Gmail Android can retain inline-block widths from desktop layouts.
-           On narrow screens, stack every label/value and remove fixed offsets. */
-        .ob-card, .ob-details-table {{
-            width:100% !important;
-            max-width:100% !important;
-        }}
-        .ob-details-table {{
-            table-layout:fixed !important;
-        }}
-        .ob-detail-row td {{
-            max-width:100% !important;
-            overflow-wrap:anywhere !important;
-            word-wrap:break-word !important;
-        }}
-        @media only screen and (max-width:600px) {{
-            body {{ padding:6px !important; }}
+        /* ORANGEBOX MOBILE EMAIL FIX */
+        @media only screen and (max-width:480px) {{
             .ob-card {{ width:100% !important; max-width:100% !important; }}
-            .ob-content {{ padding-left:4px !important; padding-right:4px !important; }}
+            .ob-content {{ padding-left:8px !important; padding-right:8px !important; }}
             .ob-details-table {{ width:100% !important; max-width:100% !important; table-layout:fixed !important; }}
-            .ob-detail-row td {{ padding-left:9px !important; padding-right:9px !important; }}
-            .ob-detail-row strong {{
-                display:block !important;
-                width:100% !important;
-                max-width:100% !important;
-                margin:0 0 3px 0 !important;
-                padding-right:0 !important;
-                box-sizing:border-box !important;
-            }}
-            .ob-detail-row span {{
-                display:block !important;
-                width:100% !important;
-                max-width:100% !important;
-                margin-left:0 !important;
-                box-sizing:border-box !important;
-                overflow-wrap:anywhere !important;
-                word-wrap:break-word !important;
-                word-break:break-word !important;
-            }}
-            .ob-detail-row img {{ max-width:100% !important; height:auto !important; }}
+            /* Each detail field spans the full table width; no mobile-only
+               table-cell transformation is required. */
         }}
     </style>
     <title>Alerta Wazuh: Nivel {highest_level} en {esc(final_data['agent_name'])}</title>
