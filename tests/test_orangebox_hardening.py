@@ -214,7 +214,7 @@ class BitNinjaSystemdExceptionTests(unittest.TestCase):
         rule = self.rules["20069"]
         self.assertEqual(rule.get("level"), "0")
         self.assertEqual(rule.findtext("if_sid"), "10034")
-        self.assertEqual(rule.findtext("hostname"), r"^webserver\.example\.invalid$")
+        self.assertEqual(rule.findtext("hostname"), r"^webserver\.webserver02\.com$")
         fields = {field.get("name"): field.text for field in rule.findall("field")}
         self.assertEqual(fields["mode"], "whodata")
         self.assertEqual(fields["file"], r"^/etc/systemd/system/bitninja\.service$")
@@ -438,7 +438,7 @@ class DpkgSystemdTemporaryDeletionTests(unittest.TestCase):
         self.assertNotEqual(hostname is not None, profile is not None)
         if hostname is not None:
             self.assertEqual(hostname.get("type"), "pcre2")
-            self.assertEqual(hostname.text, r"^webserver\.example\.invalid$")
+            self.assertEqual(hostname.text, r"^webserver\.webserver02\.com$")
         else:
             self.assertEqual(profile.get("field"), "hostname")
             self.assertEqual(profile.get("lookup"), "match_key")
@@ -474,7 +474,7 @@ class DpkgCronTemporaryDeletionTests(unittest.TestCase):
         hostname = rule.find("hostname")
         self.assertIsNotNone(hostname)
         self.assertEqual(hostname.get("type"), "pcre2")
-        self.assertEqual(hostname.text, r"^cpanel\.example\.invalid$")
+        self.assertEqual(hostname.text, r"^cpanel01\.cprapid\.com$")
 
         file_pattern = re.compile(rule.findtext("field[@name='file']") or "")
         self.assertIsNotNone(
@@ -569,9 +569,9 @@ class GoogleCloudHostsFIMExceptionTests(unittest.TestCase):
         )
         hostname = (
             "8d7\n"
-            "< 192.0.2.3 ns1.example.invalid ns1 # Added by Google - Hostname\n"
+            "< 192.0.2.3 dns01.example.invalid ns1 # Added by Google - Hostname\n"
             "9a9\n"
-            "> 192.0.2.3 ns1.example.invalid ns1 # Added by Google - Hostname\n"
+            "> 192.0.2.3 dns01.example.invalid ns1 # Added by Google - Hostname\n"
         )
         for sample in (mds, hostname):
             with self.subTest(sample=sample):
@@ -582,7 +582,7 @@ class GoogleCloudHostsFIMExceptionTests(unittest.TestCase):
         self.assertIsNone(pattern.fullmatch(hostname + "> 192.0.2.10 malicious.example\n"))
         self.assertIsNone(
             pattern.fullmatch(
-                "9a9\n> 192.0.2.3 ns1.example.invalid ns1 # Added by Google - Hostname\n"
+                "9a9\n> 192.0.2.3 dns01.example.invalid ns1 # Added by Google - Hostname\n"
             )
         )
         self.assertEqual(
