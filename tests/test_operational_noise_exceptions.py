@@ -217,7 +217,7 @@ class ZimbraSelfSshExceptionTests(unittest.TestCase):
         rule = self.rules["20011"]
         self.assertEqual(rule.get("level"), "3")
         self.assertEqual(rule.findtext("if_sid"), "10001")
-        self.assertEqual(rule.findtext("hostname"), r"^mail\.CLIENTE_05\.cl$")
+        self.assertEqual(rule.findtext("hostname"), r"^mail\.example\.invalid$")
         self.assertEqual(rule.findtext("srcip"), "192.0.2.19")
         self.assertEqual(rule.findtext("user"), "^zimbra$")
         pattern = re.compile(rule.findtext("match") or "")
