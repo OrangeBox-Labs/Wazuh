@@ -1,21 +1,15 @@
-# OrangeBox Wazuh - ejemplo de programación de reportes
-# =====================================================
-# Valores genéricos: reemplazar ClienteEjemplo y el destinatario antes de usar.
+# ==============================================================================
+# OrangeBox Wazuh - Reportes consolidados del entorno
+# ==============================================================================
+# Este archivo contiene los reportes consolidados enviados a soporte@example.com.
+# ==============================================================================
 
-# Ejecutivo diario
-15 1 * * * root /var/ossec/reports/orangebox-security-report.py --yesterday --group ClienteEjemplo --email soporte@example.invalid
+# Reporte ejecutivo diario
+15 1 * * * root /var/ossec/reports/orangebox-security-report.py --yesterday --group all --email soporte@example.com
 
-# Ejecutivo semanal - lunes
-30 4 * * 1 root /var/ossec/reports/orangebox-security-report.py --lastweek --group ClienteEjemplo --email soporte@example.invalid
+# Reporte ejecutivo semanal - lunes
+30 4 * * 1 root /var/ossec/reports/orangebox-security-report.py --lastweek --group all --email soporte@example.com
 
-# Ejecutivo mensual - día 1
-0 8 1 * * root /var/ossec/reports/orangebox-security-report.py --lastmonth --group ClienteEjemplo --email soporte@example.invalid
+# Reporte ejecutivo mensual - dia 1
+0 8 1 * * root /var/ossec/reports/orangebox-security-report.py --lastmonth --group all --email soporte@example.com
 
-# Detallado diario
-0 3 * * * root /var/ossec/reports/orangebox-detailed-security-report.py --yesterday --group ClienteEjemplo --email soporte@example.invalid
-
-# Detallado semanal - lunes
-30 6 * * 1 root /var/ossec/reports/orangebox-detailed-security-report.py --lastweek --group ClienteEjemplo --email soporte@example.invalid
-
-# Detallado mensual - día 1
-0 10 1 * * root /var/ossec/reports/orangebox-detailed-security-report.py --lastmonth --group ClienteEjemplo --email soporte@example.invalid
