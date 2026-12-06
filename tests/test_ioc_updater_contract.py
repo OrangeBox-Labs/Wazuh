@@ -31,6 +31,24 @@ class IOCUpdaterContractTests(unittest.TestCase):
         return self.source[start:end]
 
     # Extrae el validador de la CDB curada para probarlo de forma aislada.
+    def parser_with_testnet_accepted(self):
+        """Trata los rangos RFC 5737 como globales solo dentro del test aislado."""
+        parser = self.parser_with_testnet_accepted()
+        shim = """import ipaddress
+_original_ipv4_is_global = ipaddress.IPv4Address.is_global
+_test_networks = (
+    ipaddress.ip_network("192.0.2.0/24"),
+    ipaddress.ip_network("198.51.100.0/24"),
+    ipaddress.ip_network("203.0.113.0/24"),
+)
+def _test_ipv4_is_global(self):
+    if any(self in network for network in _test_networks):
+        return True
+    return _original_ipv4_is_global.__get__(self, type(self))
+ipaddress.IPv4Address.is_global = property(_test_ipv4_is_global)
+"""
+        return shim + parser
+
     def embedded_confirmed_source_parser(self):
         """Extrae el parser de la CDB curada para validar sus entradas sin modificar el Manager."""
         marker = """python3 - "$CONFIRMED_SOURCE_LIST" "$TMP_DIR/orangebox-confirmed-source-ip" <<'PY'
@@ -84,7 +102,7 @@ class IOCUpdaterContractTests(unittest.TestCase):
         csv_data = (
             '# URLhaus recent CSV\n'
             '"ID","Dateadded","URL","URL status"\n'
-            '"1","2026-10-30","http://198.51.100.78/payload.bin","online"\n'
+            '"1","2026-10-30","http://192.0.2.78/payload.bin","online"\n'
             '"2","2026-10-30","https://malware.example/payload","online"\n'
             '"3","2026-10-30","http://192.0.2.8/bad","online"\n'
             '"4","2026-10-30","http://192.0.2.10/test","online"\n'
@@ -104,7 +122,7 @@ class IOCUpdaterContractTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(
                 out_path.read_text(encoding="ascii"),
-                "192.0.2.8:\n198.51.100.78:\n",
+                "192.0.2.8:\n192.0.2.78:\n",
             )
 
     # Comprueba el encabezado real de exportación URLhaus aunque venga comentado.
@@ -115,7 +133,7 @@ class IOCUpdaterContractTests(unittest.TestCase):
             "# URLhaus recent export\n"
             "# This is descriptive metadata\n"
             "# id,dateadded,url,url_status,last_online,threat,tags,urlhaus_link,reporter\n"
-            '"1","2026-10-30","http://198.51.100.78/payload.bin","online","","malware_download","","https://urlhaus.abuse.ch/url/1/","analyst"\n'
+            '"1","2026-10-30","http://192.0.2.78/payload.bin","online","","malware_download","","https://urlhaus.abuse.ch/url/1/","analyst"\n'
             '"2","2026-10-30","https://malware.example/payload","online","","malware_download","","https://urlhaus.abuse.ch/url/2/","analyst"\n'
             '"3","2026-10-30","http://192.0.2.8/bad","online","","malware_download","","https://urlhaus.abuse.ch/url/3/","analyst"\n'
         )
@@ -133,7 +151,7 @@ class IOCUpdaterContractTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(
                 out_path.read_text(encoding="ascii"),
-                "192.0.2.8:\n198.51.100.78:\n",
+                "192.0.2.8:\n192.0.2.78:\n",
             )
 
     # Evita publicar una CDB si cambia inesperadamente el formato del CSV.
@@ -144,7 +162,7 @@ class IOCUpdaterContractTests(unittest.TestCase):
             csv_path = Path(tmp) / "recent.csv"
             out_path = Path(tmp) / "malware-host-ip"
             csv_path.write_text(
-                '"ID","Dateadded","URL address"\n"1","2026-10-30","http://198.51.100.78/a"\n',
+                '"ID","Dateadded","URL address"\n"1","2026-10-30","http://192.0.2.78/a"\n',
                 encoding="utf-8",
             )
             result = subprocess.run(
@@ -158,15 +176,14 @@ class IOCUpdaterContractTests(unittest.TestCase):
             self.assertIn("no contiene una cabecera CSV reconocible", result.stderr)
 
     # Comprueba que la lista curada privada mantenga la IOC documentada.
-    def test_confirmed_source_list_contains_the_incident_ip(self):
-        """Verifica que la lista curada local corresponda a la política de IOC de este repositorio."""
-        # Construye el conjunto de entradas reales de la CDB curada, ignorando comentarios.
+    def test_public_confirmed_source_list_contains_no_live_iocs(self):
+        """La distribución pública debe empezar sin IOC de origen operacionales."""
         entries = {
             line.strip()
             for line in CONFIRMED_SOURCE_LIST.read_text(encoding="utf-8").splitlines()
             if line.strip() and not line.lstrip().startswith("#")
         }
-        self.assertIn("203.0.113.226:", entries)
+        self.assertEqual(entries, set())
 
     # Valida normalización, orden y deduplicación de IPv4 en formato CDB.
     def test_confirmed_source_parser_normalizes_ipv4_cdb_entries(self):
