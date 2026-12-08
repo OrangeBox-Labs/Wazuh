@@ -274,3 +274,18 @@ No se exceptúa `/etc/cron.d/wp-toolkit-update`, otros archivos `.dpkg-new`,
 otros sufijos temporales, otros agentes, otros procesos ni eventos sin
 Who-Data. Las eliminaciones reales de tareas CRON siguen siendo críticas bajo
 `10045`.
+
+
+### 20085 — Actualización exacta del comentario de Imunify360 en CRON
+
+Dos agentes reportaron el mismo cambio en `/etc/cron.d/imunify-manual-handler`. El diff reemplaza un comentario sobre `pkg-update` y la limpieza del malware scanner por dos líneas que también documentan `cron-restore` y su comportamiento sin flag. El evento llegó como `mode=scheduled`, sin atribución Who-Data.
+
+La excepción `20085` hereda de `10035` y conserva nivel 3. Requiere simultáneamente:
+
+- `mode=scheduled`;
+- ruta exacta `/etc/cron.d/imunify-manual-handler`;
+- diff completo que reemplaza el comentario anterior por las dos líneas observadas sobre `cron-restore`.
+
+La regla no se limita por hostname: el fingerprint completo del diff es específico y permite cubrir ambos agentes sin publicar sus nombres en el repositorio. No se exceptúa el archivo completo ni se rebajan cambios de comandos, horarios, líneas ejecutables, diffs adicionales, otros archivos o eventos `whodata`. Cualquiera de esas modificaciones continúa generando la alerta crítica `10035`.
+
+El nivel 3 conserva el evento para auditoría en Wazuh y queda debajo del umbral 12 de la integración de correo.

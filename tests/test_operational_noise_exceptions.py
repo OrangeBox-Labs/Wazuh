@@ -326,6 +326,62 @@ class ClamAvScanTemporaryHashExceptionTests(unittest.TestCase):
         self.assertEqual(count, 1)
 
 
+class ImunifyManualHandlerScheduledExceptionTests(unittest.TestCase):
+    """El cambio de comentario observado en el cron Imunify se reclasifica de forma exacta."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.root = load_rules(HARDENING_FILE)
+        cls.rules = {rule.get("id"): rule for rule in cls.root.iter("rule")}
+
+    def test_exception_requires_scheduled_exact_path_and_complete_comment_diff(self):
+        parent = self.rules["10035"]
+        rule = self.rules["20085"]
+        self.assertEqual(parent.get("level"), "13")
+        self.assertEqual(rule.get("level"), "3")
+        self.assertEqual(rule.findtext("if_sid"), "10035")
+
+        fields = fields_by_name(rule)
+        self.assertEqual(fields["mode"].text, "scheduled")
+        self.assertEqual(
+            fields["file"].text,
+            r"^/etc/cron\.d/imunify-manual-handler$",
+        )
+
+        sample = (
+            "4c4,5\n"
+            "< # pkg-update (pkg_update_bypass flag) and the SC malware clean-up. The clean-up cleans by\n"
+            "---\n"
+            "> # pkg-update (pkg_update_bypass flag), cron-restore (no flag: it restores only what dpkg proves\n"
+            "> # missing) and the SC malware clean-up. The clean-up cleans by"
+        )
+        pattern = re.compile(fields["changed_content"].text or "")
+        self.assertRegex(sample, pattern)
+
+        # Una variación del comentario o un diff que introduce una tarea ejecutable no coincide.
+        self.assertNotRegex(
+            sample.replace("cron-restore", "cron-restore-modified", 1),
+            pattern,
+        )
+        self.assertNotRegex(
+            sample.replace(
+                "> # pkg-update (pkg_update_bypass flag), cron-restore",
+                "> 0 * * * * root /usr/local/bin/unexpected-job # cron-restore",
+                1,
+            ),
+            pattern,
+        )
+
+    def test_exception_rule_id_is_unique(self):
+        occurrences = sum(
+            1
+            for path in RULES_DIR.glob("*.xml")
+            for rule in load_rules(path).iter("rule")
+            if rule.get("id") == "20085"
+        )
+        self.assertEqual(occurrences, 1)
+
+
 class IntegrationThresholdTests(unittest.TestCase):
     """Comprueba que los niveles operacionales quedan bajo el umbral de correo."""
 
@@ -338,7 +394,7 @@ class IntegrationThresholdTests(unittest.TestCase):
         ]
         self.assertEqual(email_levels, [12])
         for path, ids in (
-            (HARDENING_FILE, ("20062", "20064", "20071", "20080", "20082")),
+            (HARDENING_FILE, ("20062", "20064", "20071", "20080", "20082", "20085")),
             (AUTH_FILE, ("20011",)),
             (MAIL_FILE, ("10710", "20067")),
             (IOC_FILE, ("20068",)),

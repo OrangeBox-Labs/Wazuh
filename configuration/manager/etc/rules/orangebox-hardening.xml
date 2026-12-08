@@ -380,6 +380,7 @@
          20064 = rearme Who-Data de /etc/hosts atribuido a syscheckd/root (nivel 5)
          20080 = /etc/hosts reescrito por proceso root sin cambios de contenido (nivel 3)
          20082 = FIM scheduled/realtime con diff GCP completo y exacto (nivel 3)
+         20085 = cambio exacto de comentarios del cron Imunify360 (scheduled; nivel 3)
      IMPORTANTE SOBRE FIM:
          Las reglas de modificacion 10030-10037, 10046 y 10048 solo generan
          alerta cuando Wazuh reporta evidencia de cambio de contenido en
@@ -500,6 +501,7 @@
         - regeneracion/eliminacion de los cron cpanel-analytics y lock exactos
         - eliminacion del cron Imunify360 exacto en mantenimiento de cPanel
         - limpieza de unidades y enlaces SocialBee/XOVI por procesos cPanel
+        - ampliación exacta del comentario cron-restore en /etc/cron.d/imunify-manual-handler
 
     NOTA:
         Los archivos internos generados por Imunify360 bajo
@@ -836,4 +838,28 @@
             <description>EXCEPCION OPERACIONAL: FIM scheduled/realtime confirmo una normalizacion GCP exacta de /etc/hosts.</description>
             <group>orangebox_exception,orangebox_whitelist,google_cloud,network,dns,</group>
         </rule>
+</group>
+
+
+<!--
+    Imunify360 actualizo el comentario de /etc/cron.d/imunify-manual-handler
+    para documentar cron-restore y su comportamiento sin flag.
+    Los dos eventos observados llegaron en modo scheduled y el diff mostrado
+    modifica exclusivamente ese comentario de dos lineas; no altera la linea
+    ejecutable de la tarea.
+
+    La excepcion exige ruta exacta, modo scheduled y el diff completo
+    observado. Cualquier cambio adicional, cambio de comando/horario,
+    otro archivo o evento Who-Data permanece sujeto a la regla 10035.
+    Se conserva nivel 3 para mantener evidencia en Wazuh sin correo critico.
+-->
+<group name="orangebox,hardening,fim,whitelist,imunify360,cron,">
+    <rule id="20085" level="3">
+        <if_sid>10035</if_sid>
+        <field name="mode">scheduled</field>
+        <field name="file">^/etc/cron\.d/imunify-manual-handler$</field>
+        <field name="changed_content" type="pcre2">(?s)^\d+(?:,\d+)?c\d+(?:,\d+)?\s*&lt;\s*# pkg-update \(pkg_update_bypass flag\) and the SC malware clean-up\. The clean-up cleans by\s+---\s+&gt;\s*# pkg-update \(pkg_update_bypass flag\), cron-restore \(no flag: it restores only what dpkg proves\s+&gt;\s*# missing\) and the SC malware clean-up\. The clean-up cleans by\s*$</field>
+        <description>EXCEPCION OPERACIONAL: Imunify360 amplio el comentario cron-restore en imunify-manual-handler; solo coincide con el diff completo observado en modo scheduled.</description>
+        <group>orangebox_exception,orangebox_whitelist,imunify360,cron,</group>
+    </rule>
 </group>
