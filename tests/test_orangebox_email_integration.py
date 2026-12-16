@@ -288,7 +288,7 @@ class GoogleHostsEmailIntegrationTests(unittest.TestCase):
             "3d2\n"
             "< 192.0.2.5\t\host07.example.invalid hostalias # Added by Google\n"
             "4a4\n"
-            "> 192.0.2.5 host08.example.invalid hostalias # Added by Google - Hostname"
+            "> 192.0.2.5 host07.example.invalid hostalias # Added by Google - Hostname"
         )
         self.assertTrue(is_expected_google_hosts_rewrite(self.make_alert(diff=diff)))
 
@@ -392,7 +392,7 @@ class SystemdServiceUnitDeletionEmailIntegrationTests(unittest.TestCase):
             "/etc/systemd/system/dovecot.service;6b0e3823",
             "/etc/systemd/system/dovecot.service",
             "/etc/systemd/system/postfix.service;ABCDEF12",
-            "/etc/systemd/system/example@example.invalid",
+            "/etc/systemd/system/example@worker.service",
             "/etc/systemd/system/multi-user.target.wants/lvestats.service;6b0e3823",
             "/etc/systemd/user/example-user.service",
             "/etc/systemd/user/default.target.wants/example-user.service;abcdef1234567890",
@@ -1742,7 +1742,7 @@ class GoogleCloudMetadataHostsReorderTests(unittest.TestCase):
                     "< 192.0.2.2 host11.example.invalid host11 # Added by Google - Hostname\n"
                     "< 169.254.169.254 metadata.google.internal # Added by Google - MDS\n"
                     "---\n"
-                    "> 169.254.169.254\t\metadata.google.internal # Added by Google - MDS\n"
+                    "> 169.254.169.254\t\tmetadata.google.internal # Added by Google - MDS\n"
                     "> 192.0.2.2\t\thost11.example.invalid host11 # Added by Google - Hostname"
                 ),
             },
@@ -1876,7 +1876,7 @@ class GoogleCloudSemanticWhitespaceTests(unittest.TestCase):
                 "event": "modified",
                 "diff": (
                     "3,4c3,4\n"
-                    "< 169.254.169.254\t\metadata.google.internal # Added by Google - MDS\n"
+                    "< 169.254.169.254\t\tmetadata.google.internal # Added by Google - MDS\n"
                     "< 192.0.2.18\t\tserver27.example.invalid srv27 # Added by Google - Hostname\n"
                     "---\n"
                     "> 169.254.169.254 metadata.google.internal # Added by Google - MDS\n"
