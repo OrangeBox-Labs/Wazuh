@@ -286,7 +286,7 @@ class GoogleHostsEmailIntegrationTests(unittest.TestCase):
     def test_hostname_rewrite_allows_whitespace_and_google_suffix_normalization(self):
         diff = (
             "3d2\n"
-            "< 192.0.2.5\t\host07.example.invalid hostalias # Added by Google\n"
+            "< 192.0.2.5\t\thost07.example.invalid hostalias # Added by Google\n"
             "4a4\n"
             "> 192.0.2.5 host07.example.invalid hostalias # Added by Google - Hostname"
         )
