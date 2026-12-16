@@ -138,9 +138,9 @@ MDS_DIFF = (
 
 HOST_DIFF = (
     "3d2\n"
-    "< 192.0.2.21 webserver01.example.invalid neo-webserver # Added by Google - Hostname\n"
+    "< 192.0.2.21 webserver01.example.invalid host08 # Added by Google - Hostname\n"
     "4a4\n"
-    "> 192.0.2.21 webserver01.example.invalid neo-webserver # Added by Google - Hostname"
+    "> 192.0.2.21 webserver01.example.invalid host08 # Added by Google - Hostname"
 )
 
 
@@ -177,10 +177,10 @@ class GoogleHostsEmailIntegrationTests(unittest.TestCase):
         # than the "4a4" spelling used by earlier fixtures.
         diff = (
             "3d2\n"
-            "< 192.0.2.5 dns01.us-central1-c.c.example.internal "
+            "< 192.0.2.5 host01.example.invalid "
             "neolinuxhost # Added by Google - Hostname\n"
             "4a\n"
-            "> 192.0.2.5 dns01.us-central1-c.c.example.internal "
+            "> 192.0.2.5 host01.example.invalid "
             "neolinuxhost # Added by Google - Hostname"
         )
         alert = self.make_alert(
@@ -216,16 +216,16 @@ class GoogleHostsEmailIntegrationTests(unittest.TestCase):
         # exacta de sed/bash: el marker Google y el contexto root son la señal.
         deleted = (
             "4d3\n"
-            "< 192.0.2.77 dynamic-host.us-central1-a.c.example.internal "
+            "< 192.0.2.77 host02.example.invalid "
             "dynamic-host extra-alias # Added by Google - Hostname"
         )
         alert = self.make_alert(diff=deleted, process="/usr/bin/python3")
-        alert["agent"] = {"name": "any-host.example.net", "ip": "192.0.2.44", "groups": ["default"]}
+        alert["agent"] = {"name": "host03.example.invalid", "ip": "192.0.2.44", "groups": ["default"]}
         self.assertTrue(is_expected_google_hosts_rewrite(alert))
 
         added = (
             "4a4\n"
-            "> 192.0.2.88 another-host.europe-west1-b.c.example.internal "
+            "> 192.0.2.88 host04.example.invalid "
             "another-host alias2 # Added by Google - Hostname"
         )
         alert = self.make_alert(
@@ -240,7 +240,7 @@ class GoogleHostsEmailIntegrationTests(unittest.TestCase):
     def test_google_hostname_single_entry_allows_realtime_and_whodata_variants(self):
         diff = (
             "7d6\n"
-            "< 192.0.2.125 instance-name.internal instance-name # Added by Google - Hostname"
+            "< 192.0.2.125 host05.example.invalid instance-name # Added by Google - Hostname"
         )
         for mode in ("whodata", "scheduled", "realtime"):
             with self.subTest(mode=mode):
@@ -258,13 +258,13 @@ class GoogleHostsEmailIntegrationTests(unittest.TestCase):
     def test_google_hostname_single_entry_keeps_non_root_and_non_google_changes_alertable(self):
         diff = (
             "4d3\n"
-            "< 192.0.2.21 dynamic-host.example.internal host alias # Added by Google - Hostname"
+            "< 192.0.2.21 host06.example.invalid host alias # Added by Google - Hostname"
         )
         non_root = self.make_alert(diff=diff, user="www-data", effective_uid="1000")
         self.assertFalse(is_expected_google_hosts_rewrite(non_root))
 
         non_google = self.make_alert(
-            diff="4d3\n< 192.0.2.21 dynamic-host.example.internal host alias # managed manually"
+            diff="4d3\n< 192.0.2.21 host06.example.invalid host alias # managed manually"
         )
         self.assertFalse(is_expected_google_hosts_rewrite(non_google))
 
@@ -286,9 +286,9 @@ class GoogleHostsEmailIntegrationTests(unittest.TestCase):
     def test_hostname_rewrite_allows_whitespace_and_google_suffix_normalization(self):
         diff = (
             "3d2\n"
-            "< 192.0.2.5\t\tneo-webserver.us-central1-a.c.example.internal hostalias # Added by Google\n"
+            "< 192.0.2.5\t\host07.example.invalid hostalias # Added by Google\n"
             "4a4\n"
-            "> 192.0.2.5 neo-webserver.us-central1-a.c.example.internal hostalias # Added by Google - Hostname"
+            "> 192.0.2.5 host08.example.invalid hostalias # Added by Google - Hostname"
         )
         self.assertTrue(is_expected_google_hosts_rewrite(self.make_alert(diff=diff)))
 
@@ -309,7 +309,7 @@ class GoogleHostsEmailIntegrationTests(unittest.TestCase):
     def test_real_hosts_changes_are_not_suppressed(self):
         changed_ip = HOST_DIFF.replace("192.0.2.21", "192.0.2.99", 1)
         changed_fqdn = HOST_DIFF.replace("webserver01.example.invalid", "attacker.example", 1)
-        changed_alias = HOST_DIFF.replace("neo-webserver #", "otheralias #", 1)
+        changed_alias = HOST_DIFF.replace("host08 #", "otheralias #", 1)
         for diff in (
             changed_ip,
             changed_fqdn,
@@ -392,7 +392,7 @@ class SystemdServiceUnitDeletionEmailIntegrationTests(unittest.TestCase):
             "/etc/systemd/system/dovecot.service;6b0e3823",
             "/etc/systemd/system/dovecot.service",
             "/etc/systemd/system/postfix.service;ABCDEF12",
-            "/etc/systemd/system/example@worker.service",
+            "/etc/systemd/system/example@example.invalid",
             "/etc/systemd/system/multi-user.target.wants/lvestats.service;6b0e3823",
             "/etc/systemd/user/example-user.service",
             "/etc/systemd/user/default.target.wants/example-user.service;abcdef1234567890",
@@ -664,7 +664,7 @@ class GoogleHostsNoDiffAtomicRewriteTests(unittest.TestCase):
     def test_new_unknown_host_hashes_are_accepted_for_any_agent(self):
         alert = self.make_alert()
         alert["agent"] = {
-            "name": "unrelated.example.net",
+            "name": "host09.example.invalid",
             "ip": "192.0.2.77",
             "groups": ["default"],
         }
@@ -826,7 +826,7 @@ class GoogleCloudSudoersMailExceptionTests(unittest.TestCase):
     def test_empty_and_canonical_states_are_global_across_agents(self):
         agents = (
             {"id": "001", "name": "dns02.example.invalid", "ip": "192.0.2.93", "groups": ["default"]},
-            {"id": "999", "name": "other.example.net", "ip": "192.0.2.90", "groups": ["unrelated"]},
+            {"id": "999", "name": "host10.example.invalid", "ip": "192.0.2.90", "groups": ["unrelated"]},
             None,
         )
         for agent in agents:
@@ -1739,11 +1739,11 @@ class GoogleCloudMetadataHostsReorderTests(unittest.TestCase):
                 "event": "modified",
                 "diff": (
                     "8,9c8,9\n"
-                    "< 192.0.2.2 vps01.us-central1-a.c.example.internal vpscamina # Added by Google - Hostname\n"
+                    "< 192.0.2.2 host11.example.invalid host11 # Added by Google - Hostname\n"
                     "< 169.254.169.254 metadata.google.internal # Added by Google - MDS\n"
                     "---\n"
-                    "> 169.254.169.254\t\tmetadata.google.internal # Added by Google - MDS\n"
-                    "> 192.0.2.2\t\tvps01.us-central1-a.c.example.internal vpscamina # Added by Google - Hostname"
+                    "> 169.254.169.254\t\metadata.google.internal # Added by Google - MDS\n"
+                    "> 192.0.2.2\t\thost11.example.invalid host11 # Added by Google - Hostname"
                 ),
             },
         }
@@ -1759,11 +1759,11 @@ class GoogleCloudMetadataHostsReorderTests(unittest.TestCase):
                 "event": "modified",
                 "diff": (
                     "8,9c8,9\n"
-                    "< 192.0.2.2 vps01.us-central1-a.c.example.internal vpscamina # Added by Google - Hostname\n"
+                    "< 192.0.2.2 host11.example.invalid host11 # Added by Google - Hostname\n"
                     "< 169.254.169.254 metadata.google.internal # Added by Google - MDS\n"
                     "---\n"
                     "> 169.254.169.254 metadata.google.internal # Added by Google - MDS\n"
-                    "> 192.0.2.2 vps01.us-central1-a.c.example.internal vpscamina # Added by Google - Hostname\n"
+                    "> 192.0.2.2 host11.example.invalid host11 # Added by Google - Hostname\n"
                     "> 192.0.2.3 injected.example injected"
                 ),
             },
@@ -1797,7 +1797,7 @@ class ManagedCpanelDnsExceptionScopeTests(unittest.TestCase):
         alert = {"agent": {"name": "server27.example.invalid", "groups": ["webserver"]}}
         self.assertFalse(is_managed_cpanel_dns_agent(alert))
         alert["agent"]["groups"] = ["DNS"]
-        alert["agent"]["name"] = "unrelated.example.net"
+        alert["agent"]["name"] = "host09.example.invalid"
         self.assertTrue(is_managed_cpanel_dns_agent(alert))
 
 
@@ -1876,7 +1876,7 @@ class GoogleCloudSemanticWhitespaceTests(unittest.TestCase):
                 "event": "modified",
                 "diff": (
                     "3,4c3,4\n"
-                    "< 169.254.169.254\t\tmetadata.google.internal # Added by Google - MDS\n"
+                    "< 169.254.169.254\t\metadata.google.internal # Added by Google - MDS\n"
                     "< 192.0.2.18\t\tserver27.example.invalid srv27 # Added by Google - Hostname\n"
                     "---\n"
                     "> 169.254.169.254 metadata.google.internal # Added by Google - MDS\n"
@@ -1967,11 +1967,11 @@ class GoogleHostsSemanticNoopTests(unittest.TestCase):
     def test_normal_diff_accepts_different_ranges_order_spaces_and_comment_suffixes(self):
         diff = (
             "8,9d7\n"
-            "< 192.0.2.5 host.example.internal host # Added by Google - Hostname\n"
+            "< 192.0.2.5 host12.example.invalid host # Added by Google - Hostname\n"
             "< 169.254.169.254 metadata.google.internal # Added by Google - MDS\n"
             "20,21a18,19\n"
             "> 169.254.169.254   metadata.google.internal   # Added by Google\n"
-            "> 192.0.2.5   HOST.EXAMPLE.INTERNAL. host # Added by Google"
+            "> 192.0.2.5   host12.example.invalid. host # Added by Google"
         )
         self.assertTrue(is_google_hosts_semantic_noop(self.make_alert(diff)))
 
@@ -1979,9 +1979,9 @@ class GoogleHostsSemanticNoopTests(unittest.TestCase):
         diff = (
             "12,13c12,13\n"
             "< 169.254.169.254 metadata.google.internal # Added by Google\n"
-            "< 192.0.2.5 host.example.internal host alias2 alias1 # Added by Google - Hostname\n"
+            "< 192.0.2.5 host12.example.invalid host alias2 alias1 # Added by Google - Hostname\n"
             "---\n"
-            "> 192.0.2.5 HOST.EXAMPLE.INTERNAL alias1 host alias2 # Added by Google - Hostname\n"
+            "> 192.0.2.5 host12.example.invalid alias1 host alias2 # Added by Google - Hostname\n"
             "> 169.254.169.254 metadata.google.internal # Added by Google - MDS"
         )
         self.assertTrue(is_google_hosts_semantic_noop(self.make_alert(diff)))
@@ -2001,8 +2001,8 @@ class GoogleHostsSemanticNoopTests(unittest.TestCase):
             "+++ /etc/hosts.after\n"
             "@@ -3,2 +3,2 @@\n"
             "-169.254.169.254 metadata.google.internal # Added by Google - MDS\n"
-            "-192.0.2.5 host.example.internal host # Added by Google - Hostname\n"
-            "+192.0.2.5   host.example.internal host   # Added by Google\n"
+            "-192.0.2.5 host12.example.invalid host # Added by Google - Hostname\n"
+            "+192.0.2.5   host12.example.invalid host   # Added by Google\n"
             "+169.254.169.254   metadata.google.internal # Added by Google"
         )
         self.assertTrue(is_google_hosts_semantic_noop(self.make_alert(diff)))
@@ -2022,16 +2022,16 @@ class GoogleHostsSemanticNoopTests(unittest.TestCase):
         self.assertTrue(is_google_hosts_semantic_noop(alert))
 
     def test_real_mapping_or_non_google_changes_are_not_suppressed(self):
-        base_old = "3d2\n< 192.0.2.5 host.example.internal host # Added by Google - Hostname\n"
-        base_new = "4a4\n> 192.0.2.5 host.example.internal host # Added by Google - Hostname"
+        base_old = "3d2\n< 192.0.2.5 host12.example.invalid host # Added by Google - Hostname\n"
+        base_new = "4a4\n> 192.0.2.5 host12.example.invalid host # Added by Google - Hostname"
         changes = (
             base_old + base_new.replace("192.0.2.5", "192.0.2.6"),
-            base_old + base_new.replace("host.example.internal", "attacker.example.internal"),
+            base_old + base_new.replace("host12.example.invalid", "attacker.example.invalid"),
             base_old + base_new.replace("host #", "other-alias #"),
             "3d2\n< 192.0.2.10 unrelated.example unrelated\n"
             "4a4\n> 192.0.2.10 unrelated.example unrelated",
-            "3d2\n< 192.0.2.5 host.example.internal host # Added by Google - Hostname\n"
-            "4a4\n> 192.0.2.5 host.example.internal host # Added by Google - Hostname\n"
+            "3d2\n< 192.0.2.5 host12.example.invalid host # Added by Google - Hostname\n"
+            "4a4\n> 192.0.2.5 host12.example.invalid host # Added by Google - Hostname\n"
             "> 192.0.2.20 injected.example injected",
         )
         for diff in changes:
@@ -2040,9 +2040,9 @@ class GoogleHostsSemanticNoopTests(unittest.TestCase):
 
     def test_addition_deletion_only_and_malformed_or_truncated_diffs_fail_open(self):
         cases = (
-            "4a4\n> 192.0.2.5 host.example.internal host # Added by Google - Hostname",
-            "3d2\n< 192.0.2.5 host.example.internal host # Added by Google - Hostname",
-            "3d2\n< 192.0.2.5 host.example.internal host # Added by Google - Hostname\n4a4",
+            "4a4\n> 192.0.2.5 host12.example.invalid host # Added by Google - Hostname",
+            "3d2\n< 192.0.2.5 host12.example.invalid host # Added by Google - Hostname",
+            "3d2\n< 192.0.2.5 host12.example.invalid host # Added by Google - Hostname\n4a4",
             "not-a-diff\n< 169.254.169.254 metadata.google.internal # Added by Google - MDS",
         )
         for diff in cases:
@@ -2052,9 +2052,9 @@ class GoogleHostsSemanticNoopTests(unittest.TestCase):
     def test_rule_path_event_mode_and_hostname_agent_ip_are_still_scoped(self):
         diff = (
             "3d2\n"
-            "< 192.0.2.5 host.example.internal host # Added by Google - Hostname\n"
+            "< 192.0.2.5 host12.example.invalid host # Added by Google - Hostname\n"
             "4a4\n"
-            "> 192.0.2.5 host.example.internal host # Added by Google - Hostname"
+            "> 192.0.2.5 host12.example.invalid host # Added by Google - Hostname"
         )
         alert = self.make_alert(diff, rule_id="10035")
         self.assertFalse(is_google_hosts_semantic_noop(alert))
