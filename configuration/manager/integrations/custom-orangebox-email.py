@@ -2924,6 +2924,30 @@ def _log_expected_fim_and_exit(alert_json, reason):
     sys.exit(0)
 
 
+def _log_expected_managed_cgroup_oom_and_exit(alert_json):
+    """Registra la supresion de correo y conserva la alerta original en Wazuh."""
+    agent = alert_json.get("agent", {})
+    rule = alert_json.get("rule", {})
+    if not isinstance(agent, dict):
+        agent = {}
+    if not isinstance(rule, dict):
+        rule = {}
+
+    try:
+        with open("/var/ossec/logs/integrations.log", "a", encoding="utf-8") as logf:
+            logf.write(
+                "INFO custom-orangebox-email: managed cgroup OOM; "
+                "mail suppressed, Wazuh alert retained "
+                f"agent={agent.get('name', 'unknown')} "
+                f"rule={rule.get('id', 'unknown')} "
+                f"alert_id={alert_json.get('id', 'unknown')}\n"
+            )
+    except OSError:
+        pass
+
+    sys.exit(0)
+
+
 # ============================================================
 # CONFIGURACION
 # ============================================================
@@ -3329,6 +3353,34 @@ def _is_managed_cpanel_dns_agent(alert_json):
         return False
 
     return any(str(group).strip().upper() in ("CPANEL", "DNS") for group in groups)
+
+
+def _is_expected_managed_cgroup_oom(alert_json):
+    """Reconoce OOM de memoria cgroup para agentes de grupos funcionales cPanel/DNS.
+
+    Solo filtra el correo de la regla 5108 cuando full_log contiene la firma
+    especifica de memoria cgroup. Los OOM globales del kernel no coinciden.
+    Si no se puede resolver el grupo efectivo, se conserva el correo (fail-open).
+    """
+    if not isinstance(alert_json, dict):
+        return False
+
+    rule = alert_json.get("rule", {})
+    if not isinstance(rule, dict) or str(rule.get("id", "")) != "5108":
+        return False
+
+    if not _is_managed_cpanel_dns_agent(alert_json):
+        return False
+
+    full_log = alert_json.get("full_log", "")
+    if not isinstance(full_log, str):
+        return False
+
+    return re.search(
+        r"\bMemory cgroup out of memory:\s*Killed process\b",
+        full_log,
+        flags=re.IGNORECASE,
+    ) is not None
 
 
 def build_recipients(default_recipient, agent_groups):
@@ -4172,6 +4224,11 @@ rule_id = str(
 rule_level = safe_int(
     alert_json.get("rule", {}).get("level", 0)
 )
+
+# OOM de memoria cgroup en agentes cPanel/DNS: omitir solo el correo.
+# La regla 5108 y los OOM globales del kernel siguen siendo alertables.
+if _is_expected_managed_cgroup_oom(alert_json):
+    _log_expected_managed_cgroup_oom_and_exit(alert_json)
 
 # Excepcion global para cambios aislados de la entrada dinamica Google Hostname
 # y para las reescrituras semanticas conocidas de /etc/hosts.

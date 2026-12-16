@@ -61,6 +61,10 @@ is_managed_cpanel_dns_agent = load_integrated_filter(
     "_is_managed_cpanel_dns_agent",
     extract_agent_groups=_groups_from_test_alert,
 )
+is_expected_managed_cgroup_oom = load_integrated_filter(
+    "_is_expected_managed_cgroup_oom",
+    _is_managed_cpanel_dns_agent=is_managed_cpanel_dns_agent,
+)
 is_expected_google_hosts_metadata_reorder = load_integrated_filter(
     "_is_expected_google_hosts_metadata_reorder"
 )
@@ -2235,6 +2239,71 @@ class PamTemporaryCleanupTests(unittest.TestCase):
         group_gate = source.index("_managed_cpanel_dns_fim_scope = (")
         self.assertLess(dispatch, group_gate)
 
+
+
+
+class ManagedCpanelDnsCgroupOomEmailExceptionTests(unittest.TestCase):
+    @staticmethod
+    def make_alert(
+        groups=("cpanel",),
+        full_log=(
+            "Jan 01 00:00:00 host01 kernel: Memory cgroup out of memory: "
+            "Killed process 1234 (php-fpm) total-vm:615624kB, "
+            "anon-rss:233044kB, UID:1001"
+        ),
+        rule_id="5108",
+    ):
+        return {
+            "rule": {"id": rule_id, "level": 12},
+            "agent": {
+                "id": "001",
+                "name": "host01.example.invalid",
+                "groups": list(groups),
+            },
+            "full_log": full_log,
+            "id": "0000000000.12345",
+        }
+
+    def test_suppresses_cgroup_oom_for_cpanel_and_dns_agents(self):
+        for groups in (("cpanel",), ("orangebox", "DNS")):
+            with self.subTest(groups=groups):
+                self.assertTrue(
+                    is_expected_managed_cgroup_oom(self.make_alert(groups=groups))
+                )
+
+    def test_global_kernel_oom_signatures_remain_alertable(self):
+        global_oom_logs = (
+            "Jan 01 00:00:00 host01 kernel: Out of Memory: "
+            "Killed process 1234 (service) total-vm:615624kB",
+            "Jan 01 00:00:00 host01 kernel: oom-kill:constraint=CONSTRAINT_NONE, "
+            "oom_memcg=/, task_memcg=/, task=service,pid=1234,uid=1001",
+            "Jan 01 00:00:00 host01 kernel: Out of memory: "
+            "Killed process 1234 (service)",
+        )
+        for full_log in global_oom_logs:
+            with self.subTest(full_log=full_log):
+                alert = self.make_alert(full_log=full_log)
+                self.assertFalse(is_expected_managed_cgroup_oom(alert))
+
+    def test_requires_rule_5108_and_managed_group(self):
+        mutations = (
+            self.make_alert(rule_id="5109"),
+            self.make_alert(groups=("default",)),
+            self.make_alert(groups=()),
+            self.make_alert(full_log="kernel: Memory cgroup out of memory"),
+            self.make_alert(full_log=None),
+        )
+        for alert in mutations:
+            with self.subTest(alert=alert):
+                self.assertFalse(is_expected_managed_cgroup_oom(alert))
+
+    def test_dispatch_runs_before_generic_email_suppression(self):
+        source = INTEGRATION.read_text(encoding="utf-8")
+        oom_dispatch = source.index(
+            "if _is_expected_managed_cgroup_oom(alert_json):"
+        )
+        generic_suppression = source.index("rule_id in NO_EMAIL_RULES")
+        self.assertLess(oom_dispatch, generic_suppression)
 
 
 if __name__ == "__main__":

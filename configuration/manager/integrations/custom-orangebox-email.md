@@ -573,3 +573,16 @@ Para este tipo de evento, la alerta nace técnicamente del manager (agente 000),
 - La misma CVE no genera un correo individual por cada agente.
 
 Esta ruta específica de vulnerabilidades no usa el buffer de 10 minutos por agente; las alertas normales continúan siguiendo su lógica de envío inmediato, deduplicación y agrupación. Para probar una CVE que ya conste como notificada sin vaciar SQLite, el detector soporta `--dry-run --force --cve CVE-...` para inspeccionar el evento y `--force --cve CVE-...` para emitir un evento de prueba real. Este último sí puede enviar correos.
+
+
+### OOM por límite de memoria cgroup (regla 5108)
+
+La integración omite únicamente el correo cuando se cumplen todas estas condiciones:
+
+- La alerta corresponde a la regla `5108`.
+- El agente pertenece a uno de los grupos funcionales efectivos `cpanel` o `DNS`.
+- `full_log` contiene la firma `Memory cgroup out of memory: Killed process`.
+
+La coincidencia es específica del OOM de un límite cgroup. Las firmas de OOM global del kernel, como `Out of Memory: Killed process` o `oom-kill` con `oom_memcg=/`, continúan notificándose. Si falta el grupo o no se puede resolver, el filtro opera fail-open y conserva el correo.
+
+La regla, el nivel y la alerta original permanecen en Wazuh/Indexer. La excepción no añade `5108` a `NO_EMAIL_RULES`; solo evita el correo del evento cgroup que coincide exactamente.

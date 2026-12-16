@@ -1,6 +1,6 @@
 # OrangeBox Wazuh — estado de la distribución pública
 
-> Revisión del repositorio `main`: 6 de diciembre de 2026. Este documento describe únicamente el contenido versionado. **No demuestra que exista una instalación desplegada ni que un Manager/Agent externo use estos mismos archivos.**
+> Revisión del repositorio `main`: 16 de diciembre de 2026. Este documento describe únicamente el contenido versionado. **No demuestra que exista una instalación desplegada ni que un Manager/Agent externo use estos mismos archivos.**
 
 ## Alcance de la distribución
 
@@ -28,6 +28,8 @@ La detección WordPress incluye correlaciones para abuso REST Batch y enumeraci�
 Las reglas son la fuente de detección. Las CDB añaden contexto o exclusiones específicas; no deben convertirse en allowlists generales. Las reglas que contienen Active Response deben revisarse junto con `ossec.conf`, sus selectores, duración y exclusiones locales.
 
 ## FIM y excepciones de notificación
+
+La integración aplica una excepción específica para OOM de memoria cgroup de la regla 5108: solo omite el correo cuando el agente pertenece a los grupos funcionales efectivos `cpanel` o `DNS` y el log contiene `Memory cgroup out of memory: Killed process`. Los OOM globales del kernel continúan notificándose. La alerta original y su nivel permanecen en Wazuh/Indexer; si el grupo no puede resolverse, se conserva el correo (fail-open).
 
 Los perfiles compartidos permiten graduar el alcance entre Linux general, cPanel, Zimbra/Carbonio y servidores web. La configuración FIM debe validarse junto con las reglas que procesan los eventos.
 

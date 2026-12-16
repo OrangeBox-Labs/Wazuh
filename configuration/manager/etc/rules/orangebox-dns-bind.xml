@@ -29,14 +29,15 @@
     intentos de conexion.
 
     La regla 10803 es deliberadamente una senal de observacion de
-    nivel bajo: en DNS publico es normal recibir trafico de muchas
-    IPs distintas en ventanas cortas. La alerta de prioridad alta
-    se reserva para la correlacion 10811, que exige varias detecciones
-    distribuidas en un periodo sostenido.
+    nivel bajo para DNS UDP. La regla 10811 exige varias detecciones
+    distribuidas persistentes antes de elevar ese trafico.
 
-    No existe Active Response en este archivo. Primero detectamos y
-    validamos los umbrales con trafico real antes de bloquear clientes
-    o resolveres legitimos.
+    Para TCP/53, la regla 10805 escala a nivel 14 cuando observa 200
+    IPs origen distintas contra el mismo destino/puerto en 10 segundos.
+    Esa regla activa firewall-drop local durante 3600 segundos mediante
+    el selector exacto configurado en ossec.conf. La respuesta bloquea
+    la srcip incluida en el evento correlacionado; un evento no contiene
+    la lista completa de los 200 origenes.
 -->
 
 <!-- ================================================================
@@ -103,7 +104,7 @@
         <same_dstip/>
         <same_dstport/>
         <description>ALERTA CRITICA: Posible TCP SYN flood distribuido contra DNS/BIND.</description>
-        <group>orangebox,dns,bind,attack,flood,denial_of_service,ddos,</group>
+        <group>orangebox,dns,bind,attack,flood,denial_of_service,ddos,orangebox_immediate,</group>
     </rule>
 
     <!-- 10811 - CORRELACION FUERTE: 3 senales 10803 en 5 minutos. -->

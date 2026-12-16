@@ -80,3 +80,8 @@ La deteccion de DNS amplification/reflection no se infiere solamente a partir de
 ### 10808 — Consultas de caché denegadas
 
 La regla nativa `12149` identifica una ráfaga de consultas de caché denegadas por BIND. OrangeBox la conserva como observación de nivel 8: queda registrada en Wazuh para investigación y reportes, pero está por debajo del umbral 12 de `custom-orangebox-email.py`, por lo que no genera correo. No se configura `firewall-drop` para esta regla. Que BIND las rechace no demuestra acceso exitoso a la caché.
+
+
+### Notificación inmediata de SYN flood distribuido
+
+La regla `10805` incluye el grupo `orangebox_immediate`. La integración de correo la entrega inmediatamente, sin esperar la ventana de agrupación. Esta marca modifica únicamente la entrega del correo; no activa Active Response ni altera la persistencia de la alerta en Wazuh.
