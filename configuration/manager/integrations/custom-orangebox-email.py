@@ -1969,7 +1969,7 @@ def _is_expected_socialbee_timer_cleanup(alert_json):
 
 
 def _is_expected_bitninja_systemd_update(alert_json):
-    """Reconoce solo la actualizacion conocida de bitninja.service en neo-webserver.
+    """Reconoce una actualizacion de ejemplo de bitninja.service.
 
     La excepcion exige simultaneamente regla 10034, agente, archivo, evento
     FIM, modo Who-Data, identidad root, grupo bitninja y la cadena de procesos

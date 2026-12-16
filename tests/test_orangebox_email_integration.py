@@ -392,7 +392,7 @@ class SystemdServiceUnitDeletionEmailIntegrationTests(unittest.TestCase):
             "/etc/systemd/system/dovecot.service;6b0e3823",
             "/etc/systemd/system/dovecot.service",
             "/etc/systemd/system/postfix.service;ABCDEF12",
-            "/etc/systemd/system/example@worker.service",
+            "/etc/systemd/system/example.service",
             "/etc/systemd/system/multi-user.target.wants/lvestats.service;6b0e3823",
             "/etc/systemd/user/example-user.service",
             "/etc/systemd/user/default.target.wants/example-user.service;abcdef1234567890",
